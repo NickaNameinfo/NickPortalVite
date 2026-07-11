@@ -29,6 +29,7 @@ import {
 import { getCookie } from "../../JsFiles/CommonFunction.mjs";
 import { Controller, useForm } from "react-hook-form";
 import { parseDate, getLocalTimeZone } from "@internationalized/date";
+import { OrderInvoiceActions } from "../../Components/OrderInvoiceActions";
 
 const CustomersOrderList = () => {
   const {
@@ -317,6 +318,7 @@ const CustomersOrderList = () => {
       case "actions":
         return (
           <div className="flex flex-wrap gap-2 items-center">
+            <OrderInvoiceActions order={user} size="sm" variant="flat" />
             <Button
               variant="flat"
               color="primary"

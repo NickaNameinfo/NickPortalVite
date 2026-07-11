@@ -27,6 +27,7 @@ import {
 import { getCookie } from "../../JsFiles/CommonFunction.mjs";
 import { Controller, useForm } from "react-hook-form";
 import { parseDate, getLocalTimeZone } from "@internationalized/date";
+import { OrderInvoiceActions } from "../../Components/OrderInvoiceActions";
 
 const CustomizeOrderList = () => {
   const {
@@ -117,21 +118,24 @@ const CustomizeOrderList = () => {
         );
       case "actions":
         return (
-          <Button
-            className="bg-warning-500"
-            onPress={onOpen}
-            onClick={() => {
-              console.log(user, "asdfa70s98d7fa");
-              setValue("status", user?.status);
-              setValue(
-                "deliverydate",
-                user?.deliverydate ? parseDate(user?.deliverydate) : undefined
-              );
-              setSelectedId(user?.id);
-            }}
-          >
-            Update Order
-          </Button>
+          <div className="flex flex-wrap gap-2 items-center">
+            <OrderInvoiceActions order={user} size="sm" variant="flat" />
+            <Button
+              className="bg-warning-500"
+              onPress={onOpen}
+              onClick={() => {
+                console.log(user, "asdfa70s98d7fa");
+                setValue("status", user?.status);
+                setValue(
+                  "deliverydate",
+                  user?.deliverydate ? parseDate(user?.deliverydate) : undefined
+                );
+                setSelectedId(user?.id);
+              }}
+            >
+              Update Order
+            </Button>
+          </div>
         );
       default:
         return cellValue;

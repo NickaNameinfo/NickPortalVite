@@ -21,6 +21,9 @@ import {
 import { debugAuth } from "./utils/authDebug.mjs";
 import { useDisableRightClick } from "./utils/rightClickHandler";
 import "react-toastify/dist/ReactToastify.css";
+const EmployeeLogin = React.lazy(() => import("./views/OneDayDelivery/employee/Login"));
+const EmployeeOrders = React.lazy(() => import("./views/OneDayDelivery/employee/Orders"));
+const EmployeeOrderDeliver = React.lazy(() => import("./views/OneDayDelivery/employee/OrderDeliver"));
 const loading = (
   <div className="pt-3 text-center">
     <div className="sk-spinner sk-spinner-pulse"></div>
@@ -250,6 +253,10 @@ function App() {
     <Suspense fallback={loading}>
       <Router>
         <Routes>
+          {/* Employee portal — always standalone (no admin sidebar), even when store owner is logged in */}
+          <Route path="/employee/login" element={<EmployeeLogin />} />
+          <Route path="/employee/orders" element={<EmployeeOrders />} />
+          <Route path="/employee/orders/:orderId" element={<EmployeeOrderDeliver />} />
           {!token ? (
             <>
               <Route path="/" element={<Login />} />

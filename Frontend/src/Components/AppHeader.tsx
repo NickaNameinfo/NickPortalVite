@@ -37,28 +37,35 @@ import { useGetCategoryQuery } from "../views/pages/Category/Service.mjs";
 import { useAppDispatch, useAppSelector } from "./Common/hooks";
 import {
   onGlobalCategorySearch,
+  onGlobalPaymentSearch,
   onSearchGlobal,
   onUpdateOpenStore,
   onUpdateSidebarExpand,
   updateLoginDetails,
   onUpdateCartModal,
-  onUpdateOrderModal,
+  setShoppingDeliveryMode,
 } from "../Components/Common/globalSlice";
-import { eraseCookie, getCookie } from "../JsFiles/CommonFunction.mjs";
-import storeImageIcon from "../assets/icons/store.png";
-import vendorImageIcon from "../assets/icons/vendor.png";
-import productImageIcon from "../assets/icons/products.png";
-import mapImageIcon from "../assets/icons/map.png";
+import { getStoreViewFilter } from "../utils/storeViewFilters.mjs";
+import { getCookie } from "../JsFiles/CommonFunction.mjs";
+import { clearAuthSession } from "../utils/authHelper.mjs";
 import {
   useGetCartByOrderIdQuery,
   useGetOrderByOrderIdQuery,
 } from "../views/pages/Store/Service.mjs";
-import { OrderCard } from "./Card/OrderCard";
+import {
+  OndaysStoreIcon,
+  ProductViewIcon,
+  RentalStoresIcon,
+  ServiceStoreIcon,
+  StoreViewIcon,
+} from "./ViewNavIcons";
+
 const views = [
-  { name: "Store View", key: "" },
-  { name: "Product View", key: "ProductView" },
-  { name: "Vendor View", key: "VendorView" },
-  { name: "Map View", key: "MapView" },
+  { name: "Store View", key: "", Icon: StoreViewIcon },
+  { name: "Product View", key: "ProductView", Icon: ProductViewIcon },
+  { name: "Service Store", key: "ServiceStore", Icon: ServiceStoreIcon },
+  { name: "Onday Store", key: "OndaysStore", Icon: OndaysStoreIcon },
+  { name: "Rental stores", key: "RentalStores", Icon: RentalStoresIcon },
 ];
 
 export const AppHeader = () => {
@@ -80,16 +87,28 @@ export const AppHeader = () => {
     (state) => state.globalConfig.isOpenCartModal
   );
 
-  const isOPenOrderModal = useAppSelector(
-    (state) => state.globalConfig.isOpenOrderModal
-  );
-
   const navigate = useNavigate();
   const [startIndex, setStartIndex] = React.useState(0);
   const [sliderLabel, setSliderLabel] = React.useState([]);
   const [searchValues, setSearchValues] = React.useState(null);
   const [isPopOverOpen, setIsPopOverOpen] = React.useState(false);
   const dispatch = useAppDispatch();
+
+  React.useEffect(() => {
+    const filter = getStoreViewFilter(location.pathname);
+    const deliveryParam = new URLSearchParams(location.search).get("delivery");
+    if (filter === "oneday" || deliveryParam === "oneday") {
+      dispatch(setShoppingDeliveryMode("oneday"));
+    } else if (
+      filter === "service" ||
+      filter === "rental" ||
+      location.pathname === "/" ||
+      location.pathname === "/ProductView"
+    ) {
+      dispatch(setShoppingDeliveryMode("standard"));
+    }
+  }, [location.pathname, location.search, dispatch]);
+
   const id = getCookie("id") || localStorage.getItem("id");
   const itemsPerPage = 12;
   const displayedLabels =
@@ -136,14 +155,9 @@ export const AppHeader = () => {
   };
 
   const handleLogOut = () => {
-    eraseCookie("token");
-    eraseCookie("role");
-    eraseCookie("id");
-    eraseCookie("vendorId");
-    eraseCookie("storeId");
-    eraseCookie("plan");
+    clearAuthSession();
     dispatch(updateLoginDetails(null));
-    window.location.reload();
+    window.location.href = "/";
   };
 
   React.useEffect(() => {
@@ -156,17 +170,17 @@ export const AppHeader = () => {
   }, [category?.data]);
 
   React.useEffect(() => {
-    if (isProductDetailsModalOpen?.isOpen || isOpenCartModal || isOPenOrderModal) {
+    if (isProductDetailsModalOpen?.isOpen || isOpenCartModal) {
       setIsPopOverOpen(false);
     }
-  }, [isProductDetailsModalOpen, isOpenCartModal, isOPenOrderModal]);
+  }, [isProductDetailsModalOpen, isOpenCartModal]);
 
   return (
     <>
       {/* Navbar Section */}
       <div className="flex flex-wrap md:flex-nowrap justify-between navBarStyle gap-4 items-center p-3">
         {/* Left Section */}
-        <div className="flex w-full items-center md:w-1/3">
+        <div className="flex w-full items-center md:w-1">
           {isSideBarExpand && (
             <Button
               isIconOnly
@@ -198,7 +212,7 @@ export const AppHeader = () => {
               <IconHome height="16px" width="16px" />
             </Button>
           </Link>
-          <div className="flex flex-1 flex-wrap items-center gap-1 min-w-0 md:flex-nowrap md:gap-2">
+          {/* <div className="flex flex-1 flex-wrap items-center gap-1 min-w-0 md:flex-nowrap md:gap-2">
             <Input
               className="w-full min-w-0 md:w-[248px] md:mt-0"
               radius="lg"
@@ -273,40 +287,45 @@ export const AppHeader = () => {
             >
               <SearchIcon color="blue" />
             </Button>
-          </div>
+          </div> */}
         </div>
 
         {/* Right Section */}
-        <div className="justify-center flex flex-wrap md:flex-nowrap w-full md:w-2/3 md:justify-end items-center gap-3">
+        <div className="justify-center flex flex-wrap md:flex-nowrap w-full md:w-2/1 md:justify-end items-center gap-3">
           {/* Navigation Buttons */}
-          <div className="flex flex-wrap justify-center md:justify-start gap-2">
-            {views?.map((view, index) => (
+          <div className="flex flex-wrap justify-center md:justify-start gap-1.5 sm:gap-2">
+            {views?.map((view, index) => {
+              const isActive = currLocation[1] === view.key;
+              const ViewIcon = view.Icon;
+              return (
               <Button
                 key={index}
                 color="primary"
-                className={`mx-1 IconCalls transition  ${currLocation[1] === view.key
+                className={`mx-0 sm:mx-0.5 IconCalls transition min-h-9 h-auto px-2 sm:px-2.5 py-1.5 flex items-center gap-1 ${isActive
                     ? "bg-primary text-white"
-                    : "text-slate-400 bg-white"
+                    : "text-slate-500 bg-white"
                   }`}
-                onClick={() => navigate(`/${view.key}`)}
+                onClick={() => {
+                  dispatch(onSearchGlobal(null));
+                  dispatch(onGlobalCategorySearch(null));
+                  dispatch(onGlobalPaymentSearch(null));
+                  dispatch(onUpdateOpenStore(false));
+                  dispatch(
+                    setShoppingDeliveryMode(
+                      view.key === "OndaysStore" ? "oneday" : "standard"
+                    )
+                  );
+                  navigate(view.key ? `/${view.key}` : "/");
+                }}
               >
-                <span className="hidden sm:block">{view.name}</span>
-                <span className="block sm:hidden">
-                  <img
-                    src={
-                      view.key === ""
-                        ? storeImageIcon
-                        : view.key === "ProductView"
-                          ? productImageIcon
-                          : view.key === "VendorView"
-                            ? vendorImageIcon
-                            : mapImageIcon
-                    }
-                    width={28}
-                  />
+                <span className="flex items-center gap-1.5">
+                  <ViewIcon className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
+                  <span className="text-[11px] sm:text-xs md:text-sm leading-tight whitespace-nowrap">
+                    {view.name}
+                  </span>
                 </span>
-                {currLocation[1] === view?.key && (
-                  <div className="justify-center">
+                {isActive && (
+                  <div className="justify-center ms-0.5">
                     <svg
                       width="6"
                       height="6"
@@ -319,7 +338,8 @@ export const AppHeader = () => {
                   </div>
                 )}
               </Button>
-            ))}
+            );
+            })}
           </div>
 
           {/* User Info */}
@@ -382,9 +402,10 @@ export const AppHeader = () => {
                                 key="issues"
                                 endContent={orderList?.data?.length}
                                 startContent={<IconHome />}
-                                onClick={() =>
-                                  dispatch(onUpdateOrderModal(true))
-                                }
+                                onClick={() => {
+                                  setIsPopOverOpen(false);
+                                  navigate("/Orders");
+                                }}
                               >
                                 Orders
                               </ListboxItem>
@@ -443,29 +464,33 @@ export const AppHeader = () => {
             <IconPrev fill="#ffffffcc" width="12px" height="12px" />
           </Button>
           <div className="slider-container custom-scrollbar overflow-x-auto whitespace-nowrap">
-            {displayedLabels?.map((item, index) => (
+            {displayedLabels?.map((item, index) => {
+              const selectedIds = String(globalCategorySearch || "")
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const itemId = String(item?.id);
+              const isSelected = selectedIds.includes(itemId);
+              return (
               <Button
                 key={index}
                 onClick={() => {
-                  // If the clicked category is already selected, unselect it.
-                  // Otherwise, select the new category.
-                  if (globalCategorySearch === item?.id) {
-                    onSearchByCategory(null); // Assuming onSearchByCategory can handle null to unselect
-                  } else {
-                    onSearchByCategory(item?.id);
-                  }
+                  const next = isSelected
+                    ? selectedIds.filter((id) => id !== itemId)
+                    : [...selectedIds, itemId];
+                  onSearchByCategory(next.length ? next.join(",") : null);
                 }}
                 className="mx-2 font-medium text-sm w-auto h-10 text-black min-w-min"
                 style={{
-                  backgroundColor:
-                    globalCategorySearch === item?.id ? "#f6bc00" : "#ffffff80",
+                  backgroundColor: isSelected ? "#f6bc00" : "#ffffff80",
                   borderRadius: "14px",
                 }}
                 size="sm"
               >
                 {item?.name}
               </Button>
-            ))}
+            );
+            })}
           </div>
           <Button
             radius="sm"
@@ -482,7 +507,6 @@ export const AppHeader = () => {
           </Button>
         </div>
       </div>
-      {isOPenOrderModal && <OrderCard />}
     </>
   );
 };

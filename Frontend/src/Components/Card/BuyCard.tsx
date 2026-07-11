@@ -13,6 +13,7 @@ import {
   Radio,
   RadioGroup,
   Input,
+  Chip,
 } from "@nextui-org/react";
 import React, { useEffect, useState } from "react";
 import {
@@ -24,10 +25,10 @@ import {
   TableCell,
   getKeyValue,
 } from "@nextui-org/react";
-import { IconDelete, IconInfo, ModalCloseIcon } from "../Icons";
+import { IconDelete, IconInfo, IconLocation, ModalCloseIcon } from "../Icons";
 import { useBoolean } from "../Common/CustomHooks";
 import { useAppDispatch, useAppSelector } from "../Common/hooks";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
 import { onRefreshCart, onUpdateCartModal, onUpdateProductDetailsModal } from "../Common/globalSlice";
 import {
@@ -43,12 +44,43 @@ import {
   useUpdateProductMutation,
   useGetStoresByIdQuery,
   useGetStoresByIdsMutation,
-  useLazyShiprocketServiceabilityQuery
+  useLazyShiprocketServiceabilityQuery,
+  useLazyGetOneDayProductsQuery,
+  useLazyGetOneDaySettingsQuery,
+  useQuoteOneDayDeliveryMutation,
 } from "../../views/pages/Store/Service.mjs";
+import {
+  computeClientOneDayQuote,
+  getEffectiveMaxRadiusKm,
+  shouldPreferClientQuote,
+  haversineKm,
+  resolveStoreCoordinates,
+  normalizeStoreRow,
+  parseCustomerLocationInput,
+} from "../../utils/oneDayQuote.mjs";
+import {
+  isOneDayProductItem,
+  isOneDayTrialOnlyProduct,
+  resolveOneDayTrialPrice,
+} from "../../utils/productOneDay.mjs";
+import {
+  isOneDayShoppingMode,
+  isOneDayCartProduct,
+  removeCartDeliverySplit,
+  expandCartByDelivery,
+  adjustCartDeliveryQty,
+  getProductDeliverySplit,
+  setCartDeliveryLineQty,
+} from "../../utils/shoppingMode.mjs";
 import { useLazyGetProductsByIdQuery } from "../../views/pages/Product/Service.mjs";
 import { getAuthHeaders } from "../../utils/authHelper.mjs";
 import { getCookie } from "../../JsFiles/CommonFunction.mjs";
 import { infoData } from "../../configData";
+import {
+  ORDER_ADVANCE_PERCENT,
+  calcOrderAdvance,
+  splitAdvanceAcrossLines,
+} from "../../utils/orderAdvance.mjs";
 import withReactContent from "sweetalert2-react-content";
 import Swal from "sweetalert2";
 const columns = [
@@ -60,17 +92,99 @@ const columns = [
   { name: "Size", uid: "size" },
 ];
 
+function isTruthyOneDayFlag(value: unknown) {
+  return value === true || value === 1 || value === "1" || value === "true";
+}
+
+function formatDeliveryAddressLine(addr: any) {
+  if (!addr) return "Please select or enter your delivery address.";
+  const parts = [
+    addr.fullname,
+    addr.shipping,
+    addr.area,
+    addr.city,
+    addr.district || addr.discrict,
+    addr.states,
+    addr.pincode ? `PIN ${addr.pincode}` : null,
+    addr.phone ? `Phone: ${addr.phone}` : null,
+  ].filter(Boolean);
+  return parts.join(", ") || "Please complete your delivery address.";
+}
+
+function getOneDayCatalogMeta(catalog: any[] = []) {
+  const ids = new Set<number>();
+  const priceById = new Map<number, number>();
+  catalog.forEach((p: any) => {
+    const pid = Number(p?.id ?? p?.productId);
+    if (!pid) return;
+    ids.add(pid);
+    if (isOneDayTrialOnlyProduct(p)) {
+      priceById.set(pid, resolveOneDayTrialPrice(p));
+      return;
+    }
+    const price = Number(p?.oneDayPrice ?? p?.displayPrice);
+    if (!Number.isNaN(price)) priceById.set(pid, price);
+  });
+  return { ids, priceById };
+}
+
+function isCartItemOneDayEligible(item: any, catalog: any[] = []) {
+  const pid = Number(item?.productId);
+  const { ids, priceById } = getOneDayCatalogMeta(catalog);
+  if (ids.has(pid)) return true;
+  if (isOneDayProductItem(item)) return true;
+  const oneDayPrice = priceById.get(pid);
+  return oneDayPrice != null && Number(item?.price) === oneDayPrice;
+}
+
+function isCartItemMarkedOneDay(item: any) {
+  return (
+    item?.deliveryMode === "oneday" ||
+    isTruthyOneDayFlag(item?.isOneDayDelivery) ||
+    isTruthyOneDayFlag(item?.isOneDayOrder) ||
+    isOneDayCartProduct(item?.productId)
+  );
+}
+
+function isStoreOneDayEnabled(store: any, settingsEnabled?: boolean) {
+  if (settingsEnabled) return true;
+  if (!store) return false;
+  return (
+    isTruthyOneDayFlag(store?.oneDayDeliveryEnabled) ||
+    isTruthyOneDayFlag(store?.oneDayEnabled) ||
+    isTruthyOneDayFlag(store?.hasOneDayDelivery) ||
+    isTruthyOneDayFlag(store?.menuPermissions?.OneDayDelivery)
+  );
+}
+
 export const BuyCard = (props: any) => {
   const { isOpen, onOpen, onClose, onOpenChange } = useDisclosure();
   const [selectedPaymentMethod, setSelectedPaymentMethod] = React.useState('1');
+  const [checkoutPayMode, setCheckoutPayMode] = React.useState<"advance" | "full">("advance");
+  const [checkoutBatch, setCheckoutBatch] = React.useState<"one_day" | "standard">("one_day");
+  const [deliveryMethod, setDeliveryMethod] = React.useState<"standard" | "one_day">("standard");
+  const [oneDayDeliveryChoice, setOneDayDeliveryChoice] = React.useState<"one_day" | "standard">("one_day");
+  const [oneDayQuote, setOneDayQuote] = React.useState<any>(null);
+  const [oneDayCustomerLat, setOneDayCustomerLat] = React.useState<string>("");
+  const [oneDayCustomerLng, setOneDayCustomerLng] = React.useState<string>("");
+  const [oneDayLocationInput, setOneDayLocationInput] = React.useState<string>("");
+  const [isFetchingOneDayLocation, setIsFetchingOneDayLocation] = React.useState(false);
+  const [oneDayProductsByStore, setOneDayProductsByStore] = React.useState<Record<string, any[]>>({});
+  const [oneDaySettingsByStore, setOneDaySettingsByStore] = React.useState<Record<string, boolean>>({});
+  const [oneDaySettingsDataByStore, setOneDaySettingsDataByStore] = React.useState<Record<string, any>>({});
   const [deliveryDate, setDeliveryDate] = React.useState('');
   const [isSelectAddress, setIsSelectAddress] = useState(false);
   const onRefresh = useAppSelector((state) => state.globalConfig.onRefreshCart);
+  const shoppingDeliveryMode = useAppSelector(
+    (state) => state.globalConfig.shoppingDeliveryMode
+  );
+  const isOneDayShopping = isOneDayShoppingMode(shoppingDeliveryMode);
   const isOpenCartModal = useAppSelector(
     (state) => state.globalConfig.isOpenCartModal
   );
   const userId = getCookie("id") || localStorage.getItem("id");
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
   const {
     data: cart,
     error: cartError,
@@ -83,6 +197,7 @@ export const BuyCard = (props: any) => {
   const [addOrderlist] = useAddOrderlistMutation();
   const [updateProduct] = useUpdateProductMutation();
   const [deletId, setDeleteId] = React.useState(null);
+  const [deleteLineItem, setDeleteLineItem] = React.useState<any>(null);
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const MySwal = withReactContent(Swal);
@@ -120,6 +235,9 @@ export const BuyCard = (props: any) => {
     useLazyShiprocketServiceabilityQuery();
   const [fetchStoresByIds] = useGetStoresByIdsMutation();
   const [fetchProductById] = useLazyGetProductsByIdQuery();
+  const [fetchOneDayProducts] = useLazyGetOneDayProductsQuery();
+  const [fetchOneDaySettings] = useLazyGetOneDaySettingsQuery();
+  const [quoteOneDayDelivery, { isLoading: isQuotingOneDay }] = useQuoteOneDayDeliveryMutation();
 
   const storeIds = React.useMemo<number[]>(() => {
     const ids: number[] = (cart?.data || [])
@@ -148,6 +266,175 @@ export const BuyCard = (props: any) => {
     };
     run();
   }, [fetchStoresByIds, storeIds]);
+
+  React.useEffect(() => {
+    const load = async () => {
+      const map: Record<string, any[]> = {};
+      for (const sid of storeIds) {
+        try {
+          const res: any = await fetchOneDayProducts(Number(sid)).unwrap();
+          map[String(sid)] = res?.data || [];
+        } catch {
+          map[String(sid)] = [];
+        }
+      }
+      setOneDayProductsByStore(map);
+    };
+    if (storeIds.length) load();
+    else setOneDayProductsByStore({});
+  }, [storeIds, fetchOneDayProducts]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    const loadSettings = async () => {
+      const next: Record<string, boolean> = {};
+      const dataMap: Record<string, any> = {};
+      await Promise.all(
+        storeIds.map(async (sid) => {
+          const key = String(sid);
+          const store = storesById[key];
+          if (isStoreOneDayEnabled(store)) {
+            next[key] = true;
+          }
+          try {
+            const res: any = await fetchOneDaySettings(sid).unwrap();
+            dataMap[key] = res?.data || null;
+            next[key] =
+              next[key] ||
+              isTruthyOneDayFlag(res?.data?.oneDayDeliveryEnabled);
+          } catch {
+            if (!next[key]) next[key] = false;
+            dataMap[key] = null;
+          }
+        })
+      );
+      if (!cancelled) {
+        setOneDaySettingsByStore(next);
+        setOneDaySettingsDataByStore(dataMap);
+      }
+    };
+    if (storeIds.length) loadSettings();
+    else setOneDaySettingsByStore({});
+    return () => {
+      cancelled = true;
+    };
+  }, [storeIds, storesById, fetchOneDaySettings]);
+
+  const expandedCartItems = React.useMemo(
+    () => expandCartByDelivery(cart?.data || []),
+    [cart?.data]
+  );
+
+  const { oneDayCartItems, standardCartItems } = React.useMemo(() => {
+    const oneDay: any[] = [];
+    const standard: any[] = [];
+    expandedCartItems.forEach((item: any) => {
+      if (item?._deliveryLine === "oneday") {
+        oneDay.push(item);
+      } else {
+        standard.push(item);
+      }
+    });
+    return { oneDayCartItems: oneDay, standardCartItems: standard };
+  }, [expandedCartItems]);
+
+  const hasMixedCart =
+    oneDayCartItems.length > 0 && standardCartItems.length > 0;
+
+  React.useEffect(() => {
+    if (oneDayCartItems.length > 0 && standardCartItems.length === 0) {
+      setCheckoutBatch("one_day");
+    } else if (standardCartItems.length > 0 && oneDayCartItems.length === 0) {
+      setCheckoutBatch("standard");
+    }
+  }, [oneDayCartItems.length, standardCartItems.length]);
+
+  const buildCheckoutLines = React.useCallback(
+    (batch: "one_day" | "standard") => {
+      const items = batch === "one_day" ? oneDayCartItems : standardCartItems;
+      let oneDayChargeApplied = false;
+      const deliveryCharge =
+        batch === "one_day" ? Number(oneDayQuote?.deliveryCharge ?? 0) : 0;
+      return items.map((item: any) => {
+        const usesOneDay = batch === "one_day";
+        const addOneDayCharge =
+          usesOneDay && !oneDayChargeApplied ? deliveryCharge : 0;
+        if (usesOneDay) oneDayChargeApplied = true;
+        const lineTotal = Number(item?.qty * item?.price) + addOneDayCharge;
+        return { item, usesOneDay, addOneDayCharge, lineTotal };
+      });
+    },
+    [oneDayCartItems, standardCartItems, oneDayQuote?.deliveryCharge]
+  );
+
+  const oneDayCartStoreIds = React.useMemo(() => {
+    const ids = oneDayCartItems
+      .map((c: any) => Number(c.storeId ?? c.store_id))
+      .filter((n: number) => Number.isFinite(n) && n > 0);
+    return [...new Set<number>(ids)];
+  }, [oneDayCartItems]);
+
+  const oneDayEligible =
+    oneDayCartItems.length > 0 && oneDayCartStoreIds.length === 1;
+
+  const isOneDayCheckout =
+    oneDayCartItems.length > 0 && oneDayDeliveryChoice === "one_day";
+
+  const isPlacingOneDayOrder = hasMixedCart
+    ? checkoutBatch === "one_day"
+    : isOneDayCheckout;
+  const isPlacingStandardOrder = hasMixedCart
+    ? checkoutBatch === "standard"
+    : standardCartItems.length > 0 && !isOneDayCheckout;
+
+  const activeCheckoutItems = React.useMemo(
+    () => (isPlacingOneDayOrder ? oneDayCartItems : standardCartItems),
+    [isPlacingOneDayOrder, oneDayCartItems, standardCartItems]
+  );
+
+  const activeCheckoutBatch: "one_day" | "standard" = isPlacingOneDayOrder
+    ? "one_day"
+    : "standard";
+
+  React.useEffect(() => {
+    if (isOneDayShopping && oneDayCartItems.length > 0) {
+      setOneDayDeliveryChoice("one_day");
+    }
+  }, [isOneDayShopping, oneDayCartItems.length]);
+
+  React.useEffect(() => {
+    setDeliveryMethod(isOneDayCheckout ? "one_day" : "standard");
+    if (isOneDayCheckout) setSelectedPaymentMethod("3");
+  }, [isOneDayCheckout]);
+
+  React.useEffect(() => {
+    if (searchParams.get("delivery") === "oneday" && oneDayCartItems.length > 0) {
+      setOneDayDeliveryChoice("one_day");
+    }
+  }, [searchParams, oneDayCartItems.length]);
+
+  React.useEffect(() => {
+    if (
+      isOpenCartModal?.isOpen &&
+      oneDayCartItems.length > 0 &&
+      (isOneDayShopping || searchParams.get("delivery") !== "standard")
+    ) {
+      setOneDayDeliveryChoice("one_day");
+    }
+  }, [isOpenCartModal?.isOpen, oneDayCartItems.length, searchParams, isOneDayShopping]);
+
+  React.useEffect(() => {
+    if (!oneDayCartItems.length && oneDayDeliveryChoice === "one_day" && !isOneDayShopping) {
+      setOneDayDeliveryChoice("standard");
+      setOneDayQuote(null);
+    }
+  }, [oneDayCartItems.length, oneDayDeliveryChoice, isOneDayShopping]);
+
+  React.useEffect(() => {
+    if (isOneDayCheckout && standardCartItems.length === 0) {
+      setSelectedPaymentMethod("3");
+    }
+  }, [isOneDayCheckout, standardCartItems.length]);
 
   const shiprocketStoreIds = React.useMemo<number[]>(() => {
     if (!storeIds.length) return [];
@@ -287,64 +574,102 @@ export const BuyCard = (props: any) => {
     }
   }, [userId]);
 
-  const handleAddCart = async (type, product) => {
-    // Validation: Check stock availability
-    const newQty = product?.qty
-      ? type === "add"
-        ? Number(product?.qty) + 1
-        : Number(product?.qty) - 1
-      : 1;
+  const syncCartFromDeliverySplit = async (product: any) => {
+    const pid = product?.productId;
+    const split = getProductDeliverySplit(pid);
+    const totalQty = split.oneday.qty + split.standard.qty;
+    const rawCartRow = (cart?.data || []).find(
+      (row: any) => Number(row?.productId) === Number(pid)
+    );
 
-    // Get available stock (check if product has size-specific stock)
+    if (totalQty < 1) {
+      await deleteCartItem({
+        orderId: userId,
+        productId: pid,
+      });
+      removeCartDeliverySplit(pid);
+    } else {
+      const apiPrice =
+        split.standard.qty > 0
+          ? split.standard.price
+          : split.oneday.price || Number(product?.price) || Number(rawCartRow?.price);
+      const remainingMode = split.oneday.qty > 0 ? "oneday" : "standard";
+
+      await updateCart({
+        productId: pid,
+        name: product?.name ?? rawCartRow?.name,
+        orderId: userId,
+        price: apiPrice,
+        total: totalQty * apiPrice,
+        qty: totalQty,
+        photo: product?.photo ?? rawCartRow?.photo,
+        storeId: product?.storeId ?? product?.store_id ?? rawCartRow?.storeId,
+        size: product?.size ?? rawCartRow?.size ?? "",
+        weight: product?.weight ?? rawCartRow?.weight ?? "",
+        unitSize: product?.unitSize ?? rawCartRow?.unitSize ?? "",
+        ...(remainingMode === "oneday"
+          ? { deliveryMode: "oneday", isOneDayDelivery: true }
+          : { deliveryMode: "standard", isOneDayDelivery: false }),
+      });
+    }
+    cartRefetch();
+    dispatch(onRefreshCart(true));
+  };
+
+  const removeCartLine = async (lineItem: any) => {
+    if (!lineItem?.productId) return;
+    const lineMode = lineItem?._deliveryLine === "oneday" ? "oneday" : "standard";
+    const lineQty = Number(lineItem?.qty) || 0;
+    setCartDeliveryLineQty(
+      lineItem.productId,
+      lineMode,
+      0,
+      Number(lineItem?.price) || 0
+    );
+    await syncCartFromDeliverySplit(lineItem);
+  };
+
+  const handleAddCart = async (type, product) => {
+    const lineMode = product?._deliveryLine === "oneday" ? "oneday" : "standard";
+    const lineQty = Number(product?.qty) || 0;
+    const delta = type === "add" ? 1 : -1;
+    const newLineQty = lineQty + delta;
+
+    const rawCartRow = (cart?.data || []).find(
+      (row: any) => Number(row?.productId) === Number(product?.productId)
+    );
+    const totalCartQty = Number(rawCartRow?.qty) || lineQty;
+
     let availableStock = Number(product?.unitSize) || 0;
-    
-    // If product has size, check size-specific stock
+
     if (product?.size && product?.sizeUnitSizeMap) {
       try {
-        const sizeMap = typeof product.sizeUnitSizeMap === 'string' 
-          ? JSON.parse(product.sizeUnitSizeMap) 
+        const sizeMap = typeof product.sizeUnitSizeMap === "string"
+          ? JSON.parse(product.sizeUnitSizeMap)
           : product.sizeUnitSizeMap;
         if (sizeMap[product.size]) {
           availableStock = Number(sizeMap[product.size].unitSize) || 0;
         }
       } catch (e) {
-        console.warn('Failed to parse sizeUnitSizeMap for stock check:', e);
+        console.warn("Failed to parse sizeUnitSizeMap for stock check:", e);
       }
     }
 
-    // Validate stock availability when adding quantity
-    if (type === "add" && newQty > availableStock) {
+    if (type === "add" && totalCartQty + 1 > availableStock) {
       toast.error(`Only ${availableStock} items available in stock!`);
       return;
     }
 
-    // Validate minimum quantity
-    if (newQty < 1) {
-      toast.error("Quantity cannot be less than 1!");
-      return;
+    if (newLineQty < 1) {
+      adjustCartDeliveryQty(product?.productId, lineMode, -lineQty, Number(product?.price));
+    } else {
+      adjustCartDeliveryQty(product?.productId, lineMode, delta, Number(product?.price));
     }
 
-    let tempCartValue = {
-      productId: product?.productId,
-      name: product?.name,
-      orderId: userId,
-      price: Number(product?.price),
-      total: newQty * Number(product?.price),
-      qty: newQty,
-      photo: props?.item?.product?.photo,
-      size: product?.size || "",
-      weight: product?.weight || "",
-      unitSize: product?.unitSize || "",
-    };
     try {
-      const result = await updateCart(tempCartValue);
-      if (result) {
-        cartRefetch();
-        if (type === "add") {
-          toast.success("Quantity increased!");
-        } else {
-          toast.success("Quantity decreased!");
-        }
+      await syncCartFromDeliverySplit(product);
+      if (newLineQty >= 1) {
+        toast.success(type === "add" ? "Quantity increased!" : "Quantity decreased!");
       }
     } catch (error) {
       console.log(error);
@@ -482,7 +807,10 @@ export const BuyCard = (props: any) => {
         currency: paymentResult?.data?.currency,
         order_id: paymentResult?.data?.id,
         name: "Nickname Infotech",
-        description: "For Subscriptions",
+        description:
+          apiParams?.checkoutPayPercent >= 100
+            ? "Full order payment"
+            : `Order advance (${ORDER_ADVANCE_PERCENT}%)`,
         handler: function (response: any) {
           const paymentId = response.razorpay_payment_id;
           if (paymentId) {
@@ -510,36 +838,81 @@ export const BuyCard = (props: any) => {
     });
       if (razorpayPaymentUpdate?.data?.success) {
       if (isOpenCartModal?.type === "Product") {
-        // 2. Iterate through the cart and create separate orders for each item
-        const orderPromises = cart.data.map(async (item) => {
+        const batch: "one_day" | "standard" =
+          apiParams?.checkoutBatch === "standard" ? "standard" : "one_day";
+        const rawLines = buildCheckoutLines(batch);
+        const payPercent = apiParams?.checkoutPayPercent ?? ORDER_ADVANCE_PERCENT;
+        const split = splitAdvanceAcrossLines(
+          rawLines.map((line) => ({ lineTotal: line.lineTotal })),
+          payPercent
+        );
+        const orderPromises = rawLines.map(async (line, idx) => {
+          const { item, usesOneDay, addOneDayCharge, lineTotal } = line;
+          const advanceLine = split.items[idx];
           const itemStoreId =
             item?.storeId ?? item?.store_id ?? apiParams?.storeId ?? id;
           const itemApiParams = {
-            ...apiParams, // Copy base parameters (including payment method)
+            ...apiParams,
             storeId: itemStoreId,
-            grandTotal: Number(item?.qty * item?.price), // Individual item total
-            productIds: item?.productId, // Individual item ID
-            qty: item?.qty, // Individual item quantity
+            grandTotal: lineTotal,
+            productIds: item?.productId,
+            qty: item?.qty,
+            paymentmethod: payPercent >= 100 ? "1" : "3",
             size: item?.size || "",
             weight: item?.weight || "",
+            orderAdvancePercent: advanceLine.orderAdvancePercent,
+            orderAdvanceAmount: advanceLine.orderAdvanceAmount,
+            orderBalanceAmount: advanceLine.orderBalanceAmount,
+            orderAdvancePaidAt: new Date().toISOString(),
+            razorpayPaymentId: paymentId,
+            razorpayOrderId: paymentResult?.data?.id,
+            ...(usesOneDay
+              ? buildOneDayOrderExtras(
+                  addOneDayCharge,
+                  true,
+                  Boolean(item?.isOneDayTrial)
+                )
+              : {}),
+            deliveryAddress: usesOneDay
+              ? getOneDayDeliveryAddress()
+              : apiParams?.deliveryAddress,
           };
-          
-          // Update product stock (size-specific or default)
-          await updateProductUnitSize(item?.productId, Number(item?.qty), item?.size);
-          
-          // Create the individual order record
-          await addOrder(itemApiParams);
 
-          // Delete the item from the cart upon successful order creation
-          await onDeleteCartItems(item?.productId);
+          await updateProductUnitSize(item?.productId, Number(item?.qty), item?.size);
+          await addOrder(itemApiParams);
+          await removeCartLine(item);
         });
-        // Wait for all individual orders to be created and cart items deleted
         await Promise.all(orderPromises);
+        const otherBatchRemaining =
+          batch === "one_day" ? standardCartItems.length : oneDayCartItems.length;
         setIsSelectAddress(false);
         setSelectedAddress(null);
+        await cartRefetch();
+        if (otherBatchRemaining > 0) {
+          setCheckoutBatch(batch === "one_day" ? "standard" : "one_day");
+          MySwal.fire({
+            title: (
+              <p>
+                {batch === "one_day"
+                  ? "One-day order placed! Your standard items are still in the cart — checkout separately when ready."
+                  : "Standard order placed! Your one-day items are still in the cart — checkout separately when ready."}
+              </p>
+            ),
+          });
+          return;
+        }
         MySwal.fire({
-          title: <p>Your order placed please vist your order page</p>,
+          title: (
+            <p>
+              {batch === "one_day"
+                ? "Your one-day order was placed! Track it from your orders."
+                : "Your order placed please vist your order page"}
+            </p>
+          ),
         });
+        if (batch === "one_day" && oneDayCartStoreIds[0]) {
+          navigate("/Orders");
+        }
       } else {
         const result = await addOrder(apiParams);
         if (result?.data?.success) {
@@ -563,34 +936,60 @@ export const BuyCard = (props: any) => {
       return;
     }
 
-    // Validation: Check address for Product orders
+    // Validation: address for standard batch; GPS for one-day batch
     if (isOpenCartModal.type === "Product") {
-      const hasAddress = selectedAddress || (
-        addressDetails.fullname &&
-        addressDetails.phone &&
-        addressDetails.shipping &&
-        addressDetails.city &&
-        addressDetails.district &&
-        addressDetails.states
-      );
-
-      if (!hasAddress) {
-        toast.error("Please add a delivery address before placing order!");
-        setIsSelectAddress(true);
+      if (activeCheckoutItems.length === 0) {
+        toast.error("No items selected for this order.");
         return;
+      }
+
+      if (isPlacingStandardOrder) {
+        const hasAddress =
+          selectedAddress ||
+          (addressDetails.fullname &&
+            addressDetails.phone &&
+            addressDetails.shipping &&
+            addressDetails.city &&
+            addressDetails.district &&
+            addressDetails.states);
+
+        if (!hasAddress) {
+          toast.error("Please add a delivery address for standard delivery!");
+          setIsSelectAddress(true);
+          return;
+        }
+      }
+
+      if (isPlacingOneDayOrder) {
+        if (!hasOneDayLocation) {
+          toast.error("Please use current location for one-day delivery");
+          captureCurrentLocation();
+          return;
+        }
       }
     }
 
-    // Validation: Check payment method
-    if (!selectedPaymentMethod) {
+    // Validation: payment method (service bookings only)
+    if (isOpenCartModal.type !== "Product" && !selectedPaymentMethod) {
       toast.error("Please select a payment method!");
       return;
     }
 
-    // Validation: Check stock availability for all cart items
+    if (isPlacingOneDayOrder) {
+      if (!oneDayEligible) {
+        toast.error("One-day delivery is not available for these cart items.");
+        return;
+      }
+      if (!oneDayQuote?.serviceable) {
+        toast.error(oneDayQuote?.reason || "One-day delivery is not available at your current location.");
+        return;
+      }
+    }
+
+    // Validation: Check stock availability for checkout items
     if (isOpenCartModal.type === "Product") {
       const productCache = new Map<string, any>();
-      for (const item of cart.data) {
+      for (const item of activeCheckoutItems) {
         const parseSizeMap = (raw: any) => {
           if (!raw) return null;
           try {
@@ -665,89 +1064,63 @@ export const BuyCard = (props: any) => {
         item: null,
       })
     );
-    if (!scriptLoaded && (String(selectedPaymentMethod) === "1" || String(selectedPaymentMethod) === "2" || String(selectedPaymentMethod) === "4")) {
+    if (!scriptLoaded && isOpenCartModal?.type === "Product") {
       console.error("Razorpay script not loaded");
       toast.error("Payment system is not ready. Please try again.");
       return;
     }
     if (isOpenCartModal?.type === "Product") {
-      // 1. Calculate the Grand Total for the entire cart
-      const grandTotal = cart?.data?.reduce(
-        (sum, item) => sum + Number(item.price) * Number(item.qty),
-        0
-      ) || 0;
+      const grandTotal = orderGrandTotal;
+      const payPercent = checkoutPayMode === "full" ? 100 : ORDER_ADVANCE_PERCENT;
+      const payNow =
+        checkoutPayMode === "full"
+          ? grandTotal
+          : calcOrderAdvance(grandTotal, payPercent).advance;
+      if (payNow <= 0) {
+        toast.error("Invalid order total.");
+        return;
+      }
 
-      // Create a base set of parameters needed for the order records
       const baseApiParams = {
         custId: userId,
-        paymentmethod: selectedPaymentMethod,
+        paymentmethod: payPercent >= 100 ? "1" : "3",
         orderId: Number(userId),
-        grandTotal: grandTotal, // Total amount for payment initiation
+        grandTotal: grandTotal,
         storeId: id,
         cutomerDeliveryDate: deliveryDate,
         deliveryAddress: selectedAddress || addressDetails,
         orderType: "Product",
         size: cart?.data?.size || "",
+        checkoutPayPercent: payPercent,
+        checkoutBatch: activeCheckoutBatch,
+        orderAdvancePercent: payPercent,
+        ...(isPlacingOneDayOrder
+          ? buildOneDayOrderExtras(
+              oneDayDeliveryCharge,
+              true,
+              activeCheckoutItems.some((item: any) => item?.isOneDayTrial)
+            )
+          : {}),
       };
 
-      // --- PAYMENT FLOW (Method 1, 2, 4) ---
-      if (String(selectedPaymentMethod) === "1" || String(selectedPaymentMethod) === "2" || String(selectedPaymentMethod) === "4") {
-        try {
-          // 2. Initiate Payment ONCE for the Grand Total
-          const paymentResult = await addPayment({
-            "amount": grandTotal, // Pass the combined Grand Total
-            "currency": "INR",
-            // NOTE: Use a unique receipt ID instead of userId for security
-            "order_id": userId, // This should ideally be a unique Order ID from your server
-            "payment_capture": 1
-          });
+      try {
+        const paymentResult = await addPayment({
+          amount: payNow,
+          currency: "INR",
+          order_id: userId,
+          payment_capture: 1,
+        });
 
-          if (paymentResult?.data?.success) {
-            // 3. Open Razorpay ONCE
-            // Pass the baseApiParams (which includes all delivery details)
-            await razorpayHandleSubmit(grandTotal, baseApiParams, paymentResult?.data);
-          } else {
-            toast.error(paymentResult?.data?.message || "Failed to create payment order.");
-            return;
-          }
-        } catch (error) {
-          console.error("Razorpay initiation error:", error);
-          toast.error("Failed to start payment process.");
+        if (paymentResult?.data?.success) {
+          await razorpayHandleSubmit(payNow, baseApiParams, paymentResult?.data);
+        } else {
+          toast.error(paymentResult?.data?.message || "Failed to create payment order.");
           return;
         }
-      }
-      // --- NON-PAYMENT FLOW (Method 3, COD/Pre-Order) ---
-      else {
-        // If it's a non-online payment method (e.g., COD), execute orders directly
-        const orderPromises = cart.data.map(async (item) => {
-          const itemStoreId =
-            item?.storeId ?? item?.store_id ?? baseApiParams?.storeId ?? id;
-          const itemApiParams = {
-            ...baseApiParams, // Copy base parameters
-            storeId: itemStoreId,
-            grandTotal: Number(item?.qty * item?.price), // Individual item total
-            productIds: item?.productId, // Individual item ID
-            qty: item?.qty, // Individual item quantity
-            paymentmethod: selectedPaymentMethod, // Ensure payment method is set correctly
-            size: item?.size || "",
-            weight: item?.weight || "",
-          };
-          
-          // Update product stock (size-specific or default)
-          await updateProductUnitSize(item?.productId, Number(item?.qty), item?.size);
-          
-          await addOrder(itemApiParams);
-          await onDeleteCartItems(item?.productId);
-        });
-
-        await Promise.all(orderPromises);
-
-        // Final success message and cleanup (outside the map loop)
-        setIsSelectAddress(false);
-        setSelectedAddress(null);
-        MySwal.fire({
-          title: <p>Your order placed please vist your order page</p>,
-        });
+      } catch (error) {
+        console.error("Razorpay initiation error:", error);
+        toast.error("Failed to start payment process.");
+        return;
       }
     } else if (isOpenCartModal?.type === "Service") {
       try {
@@ -803,16 +1176,29 @@ export const BuyCard = (props: any) => {
     }
   };
 
-  const onDeleteCartItems = async (productId?) => {
-    let apiInfo = {
-      orderId: userId,
-      productId: productId ? productId : deletId,
-    };
-    const result = await deleteCartItem(apiInfo);
-    if (result) {
+  const onDeleteCartItems = async () => {
+    const targetLine = deleteLineItem;
+    const pid = targetLine?.productId ?? deletId;
+    if (!pid) return;
+
+    try {
+      if (targetLine?._deliveryLine) {
+        await removeCartLine(targetLine);
+      } else {
+        await deleteCartItem({
+          orderId: userId,
+          productId: pid,
+        });
+        removeCartDeliverySplit(pid);
+        cartRefetch();
+        dispatch(onRefreshCart(true));
+      }
       onClose();
       setDeleteId(null);
-      dispatch(onRefreshCart(true));
+      setDeleteLineItem(null);
+    } catch (error) {
+      console.log(error);
+      toast.error("Failed to remove item from cart!");
     }
   };
 
@@ -950,7 +1336,7 @@ export const BuyCard = (props: any) => {
       const out = await fetchServiceability({
         pickup_postcode: pickupPincode,
         delivery_postcode: delivery,
-        cod: selectedPaymentMethod === "3" ? 1 : 0,
+        cod: checkoutPayMode === "advance" ? 1 : 0,
         weight: 0.5,
       }).unwrap();
       const sr = out?.data ?? out; // backend wraps in {success:true,data:<shiprocket>}
@@ -1031,7 +1417,7 @@ export const BuyCard = (props: any) => {
             const out = await fetchServiceability({
               pickup_postcode: pickup,
               delivery_postcode: delivery,
-              cod: selectedPaymentMethod === "3" ? 1 : 0,
+              cod: checkoutPayMode === "advance" ? 1 : 0,
               weight: 0.5,
             }).unwrap();
             const sr = out?.data ?? out;
@@ -1097,6 +1483,362 @@ export const BuyCard = (props: any) => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pickupPincode]);
+
+  const hasOneDayItemsForCheckout =
+    oneDayCartItems.length > 0 && oneDayDeliveryChoice === "one_day";
+  const hasStandardItemsForCheckout = standardCartItems.length > 0;
+  const hasOneDayLocation = Boolean(oneDayCustomerLat && oneDayCustomerLng);
+
+  const captureCurrentLocation = React.useCallback(() => {
+    if (!navigator.geolocation) {
+      toast.error("Geolocation is not supported on this device.");
+      return;
+    }
+    setIsFetchingOneDayLocation(true);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const lat = String(position.coords.latitude);
+        const lng = String(position.coords.longitude);
+        localStorage.setItem("latitude", lat);
+        localStorage.setItem("longitude", lng);
+        setOneDayCustomerLat(lat);
+        setOneDayCustomerLng(lng);
+        setOneDayLocationInput(`${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`);
+        setIsFetchingOneDayLocation(false);
+        toast.success("Current location captured for one-day delivery");
+      },
+      (err) => {
+        setIsFetchingOneDayLocation(false);
+        toast.error(err?.message || "Could not get your current location");
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+    );
+  }, []);
+
+  const applyOneDayLocationFromInput = React.useCallback(
+    (inputText?: string) => {
+      const source = String(inputText ?? oneDayLocationInput ?? "").trim();
+      if (!source) {
+        toast.error("Paste a Google Maps link or coordinates like 13.08, 80.21");
+        return false;
+      }
+      if (/maps\.app\.goo\.gl|goo\.gl\/maps/i.test(source)) {
+        toast.error(
+          "Short Google Maps links are not supported. Open the link in your browser, copy the full URL from the address bar, then paste it here."
+        );
+        return false;
+      }
+      const parsed = parseCustomerLocationInput(source);
+      if (!parsed) {
+        toast.error("Could not read that location. Paste a full Google Maps URL or lat, lng coordinates.");
+        return false;
+      }
+      const lat = String(parsed.lat);
+      const lng = String(parsed.lng);
+      localStorage.setItem("latitude", lat);
+      localStorage.setItem("longitude", lng);
+      setOneDayCustomerLat(lat);
+      setOneDayCustomerLng(lng);
+      setOneDayLocationInput(`${parsed.lat}, ${parsed.lng}`);
+      toast.success("Delivery location updated");
+      return true;
+    },
+    [oneDayLocationInput]
+  );
+
+  const handleOneDayLocationPaste = React.useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      e.stopPropagation();
+      const pasted = e.clipboardData?.getData("text/plain")?.trim();
+      if (!pasted) return;
+      e.preventDefault();
+      setOneDayLocationInput(pasted);
+      window.setTimeout(() => applyOneDayLocationFromInput(pasted), 0);
+    },
+    [applyOneDayLocationFromInput]
+  );
+
+  React.useEffect(() => {
+    if (!isOpenCartModal?.isOpen || !hasOneDayItemsForCheckout) return;
+    const lat = localStorage.getItem("latitude");
+    const lng = localStorage.getItem("longitude");
+    if (lat && lng && !oneDayCustomerLat && !oneDayCustomerLng) {
+      setOneDayCustomerLat(lat);
+      setOneDayCustomerLng(lng);
+      setOneDayLocationInput(`${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`);
+    }
+  }, [
+    isOpenCartModal?.isOpen,
+    hasOneDayItemsForCheckout,
+    oneDayCustomerLat,
+    oneDayCustomerLng,
+  ]);
+
+  const getOneDayDeliveryAddress = React.useCallback(() => {
+    const name =
+      selectedAddress?.fullname ||
+      addressDetails.fullname ||
+      "Customer";
+    const phone = selectedAddress?.phone || addressDetails.phone || "";
+    return {
+      fullname: name,
+      phone,
+      shipping: "Current GPS location",
+      ...(addressDetails.city ? { city: addressDetails.city } : {}),
+      ...(addressDetails.pincode || deliveryPincode
+        ? { pincode: addressDetails.pincode || deliveryPincode }
+        : {}),
+      latitude: oneDayCustomerLat,
+      longitude: oneDayCustomerLng,
+    };
+  }, [
+    selectedAddress,
+    addressDetails,
+    oneDayCustomerLat,
+    oneDayCustomerLng,
+    deliveryPincode,
+  ]);
+
+  const runOneDayQuote = React.useCallback(async () => {
+    if (!oneDayCartItems.length || !oneDayCartStoreIds[0]) return;
+    const lat = oneDayCustomerLat || localStorage.getItem("latitude");
+    const lng = oneDayCustomerLng || localStorage.getItem("longitude");
+    if (!lat || !lng) return;
+
+    const storeKey = String(oneDayCartStoreIds[0]);
+    let settingsData = oneDaySettingsDataByStore[storeKey];
+    if (!settingsData) {
+      try {
+        const res: any = await fetchOneDaySettings(oneDayCartStoreIds[0]).unwrap();
+        settingsData = res?.data || null;
+        if (settingsData) {
+          setOneDaySettingsDataByStore((prev) => ({
+            ...prev,
+            [storeKey]: settingsData,
+          }));
+        }
+      } catch {
+        settingsData = null;
+      }
+    }
+
+    const customerLat = Number(lat);
+    const customerLng = Number(lng);
+    const clientQuote = settingsData
+      ? computeClientOneDayQuote(
+          settingsData,
+          customerLat,
+          customerLng,
+          storesById[storeKey]
+        )
+      : null;
+    const effectiveMaxRadius = settingsData
+      ? getEffectiveMaxRadiusKm(settingsData)
+      : undefined;
+
+    let apiQuote: any = null;
+    try {
+      const res: any = await quoteOneDayDelivery({
+        storeId: Number(oneDayCartStoreIds[0]),
+        customerLat,
+        customerLng,
+        ...(effectiveMaxRadius != null
+          ? { maxDeliveryRadiusKm: effectiveMaxRadius }
+          : {}),
+        address: getOneDayDeliveryAddress(),
+      }).unwrap();
+      apiQuote = res?.data ?? res;
+    } catch {
+      apiQuote = null;
+    }
+
+    if (shouldPreferClientQuote(apiQuote, clientQuote)) {
+      setOneDayQuote(clientQuote);
+    } else if (apiQuote) {
+      setOneDayQuote(apiQuote);
+    } else if (clientQuote) {
+      setOneDayQuote(clientQuote);
+    } else {
+      setOneDayQuote(null);
+      toast.error("Could not calculate one-day delivery charge");
+    }
+  }, [
+    oneDayCartItems.length,
+    isOneDayCheckout,
+    oneDayCartStoreIds,
+    oneDayCustomerLat,
+    oneDayCustomerLng,
+    oneDaySettingsDataByStore,
+    storesById,
+    fetchOneDaySettings,
+    getOneDayDeliveryAddress,
+    quoteOneDayDelivery,
+  ]);
+
+  React.useEffect(() => {
+    if (oneDayCartItems.length > 0 && hasOneDayLocation) {
+      runOneDayQuote();
+    } else if (!oneDayCartItems.length) {
+      setOneDayQuote(null);
+    }
+  }, [oneDayCartItems.length, hasOneDayLocation, oneDayCustomerLat, oneDayCustomerLng, oneDaySettingsDataByStore, runOneDayQuote]);
+
+  const oneDayProductIdSet = React.useMemo(
+    () => new Set(oneDayCartItems.map((i: any) => Number(i.productId))),
+    [oneDayCartItems]
+  );
+
+  const oneDaySubtotal = React.useMemo(
+    () =>
+      oneDayCartItems.reduce(
+        (sum: number, item: any) => sum + Number(item.price) * Number(item.qty),
+        0
+      ) || 0,
+    [oneDayCartItems]
+  );
+
+  const standardSubtotal = React.useMemo(
+    () =>
+      standardCartItems.reduce(
+        (sum: number, item: any) => sum + Number(item.price) * Number(item.qty),
+        0
+      ) || 0,
+    [standardCartItems]
+  );
+
+  const cartSubtotal = oneDaySubtotal + standardSubtotal;
+
+  const oneDayDeliveryCharge =
+    isPlacingOneDayOrder ? Number(oneDayQuote?.deliveryCharge ?? 0) : 0;
+  const activeSubtotal = isPlacingOneDayOrder ? oneDaySubtotal : standardSubtotal;
+  const orderGrandTotal = activeSubtotal + oneDayDeliveryCharge;
+  const orderAdvanceSummary = React.useMemo(
+    () => calcOrderAdvance(orderGrandTotal),
+    [orderGrandTotal]
+  );
+  const checkoutPaymentSummary = React.useMemo(() => {
+    if (checkoutPayMode === "full") {
+      return {
+        percent: 100,
+        payNow: orderGrandTotal,
+        balance: 0,
+        label: "100% online",
+      };
+    }
+    return {
+      percent: ORDER_ADVANCE_PERCENT,
+      payNow: orderAdvanceSummary.advance,
+      balance: orderAdvanceSummary.balance,
+      label: `${ORDER_ADVANCE_PERCENT}% advance`,
+    };
+  }, [checkoutPayMode, orderGrandTotal, orderAdvanceSummary]);
+
+  const activeOneDayStoreId = oneDayCartStoreIds[0];
+  const activeOneDaySettings = activeOneDayStoreId
+    ? oneDaySettingsDataByStore[String(activeOneDayStoreId)]
+    : null;
+  const activeOneDayStoreName = activeOneDayStoreId
+    ? storesById[String(activeOneDayStoreId)]?.storename
+    : null;
+  const activeOneDayStoreRow = activeOneDayStoreId
+    ? storesById[String(activeOneDayStoreId)]
+    : null;
+  const storeCoords = React.useMemo(
+    () => resolveStoreCoordinates(activeOneDayStoreRow, activeOneDaySettings),
+    [activeOneDayStoreRow, activeOneDaySettings]
+  );
+  const activeStoreLat = storeCoords?.lat;
+  const activeStoreLng = storeCoords?.lng;
+  const hasStoreGps = storeCoords != null;
+  const activeOneDayStoreMapsUrl = storeCoords?.locationUrl || null;
+
+  const oneDayDistanceKm = React.useMemo(() => {
+    if (oneDayQuote?.distanceKm != null) {
+      return Number(oneDayQuote.distanceKm);
+    }
+    if (!hasOneDayLocation || !hasStoreGps) return null;
+    const customerLat = Number(oneDayCustomerLat);
+    const customerLng = Number(oneDayCustomerLng);
+    if (!Number.isFinite(customerLat) || !Number.isFinite(customerLng)) {
+      return null;
+    }
+    return (
+      Math.round(
+        haversineKm(activeStoreLat, activeStoreLng, customerLat, customerLng) * 100
+      ) / 100
+    );
+  }, [
+    oneDayQuote?.distanceKm,
+    hasOneDayLocation,
+    hasStoreGps,
+    activeStoreLat,
+    activeStoreLng,
+    oneDayCustomerLat,
+    oneDayCustomerLng,
+  ]);
+
+  const maxOneDayRadiusKm = activeOneDaySettings
+    ? getEffectiveMaxRadiusKm(activeOneDaySettings)
+    : oneDayQuote?.maxDeliveryRadiusKm ?? null;
+
+  const getItemUsesOneDayDelivery = React.useCallback(
+    (item: any) => {
+      if (oneDayDeliveryChoice !== "one_day") return false;
+      if (item?._deliveryLine === "oneday") return true;
+      if (
+        isOneDayShopping &&
+        oneDayProductIdSet.has(Number(item?.productId))
+      ) {
+        return true;
+      }
+      return isOneDayCartProduct(item?.productId);
+    },
+    [oneDayDeliveryChoice, isOneDayShopping, oneDayProductIdSet]
+  );
+
+  const buildOneDayOrderExtras = (
+    deliveryCharge = 0,
+    forOneDayItem = true,
+    isTrial = false
+  ) => {
+    if (!forOneDayItem) return {};
+    return {
+      deliveryType: "one_day",
+      deliveryCharge: Number(deliveryCharge) || 0,
+      ...(isTrial ? { isOneDayTrial: true } : {}),
+      customerLat: oneDayCustomerLat ? Number(oneDayCustomerLat) : undefined,
+      customerLng: oneDayCustomerLng ? Number(oneDayCustomerLng) : undefined,
+    };
+  };
+
+  const getCheckoutButtonLabel = () => {
+    const payLabel = checkoutPayMode === "full" ? "100%" : `${ORDER_ADVANCE_PERCENT}%`;
+    if (isSelectAddress) {
+      return isPlacingOneDayOrder
+        ? `Pay ${payLabel} & confirm one-day order`
+        : `Pay ${payLabel} & confirm standard order`;
+    }
+    if (isPlacingOneDayOrder && !hasOneDayLocation) return "Use current location";
+    if (isPlacingStandardOrder) return "Select address for standard order";
+    if (isPlacingOneDayOrder) return `Pay ${payLabel} & confirm one-day order`;
+    return `Pay ${payLabel} & confirm order`;
+  };
+
+  const handleCheckoutClick = () => {
+    if (isPlacingOneDayOrder && !hasOneDayLocation) {
+      captureCurrentLocation();
+      return;
+    }
+    if (isPlacingStandardOrder) {
+      if (isSelectAddress) {
+        handleAddOrder();
+      } else {
+        setIsSelectAddress(true);
+      }
+      return;
+    }
+    handleAddOrder();
+  };
 
   const handleUpdateAddress = async () => {
     if (!validateAllAddressFields()) {
@@ -1186,17 +1928,29 @@ export const BuyCard = (props: any) => {
   };
 
   const renderCell = React.useCallback((data, columnKey) => {
+    const isOneDayItem = data?._deliveryLine === "oneday";
     switch (columnKey) {
       case "photo":
         return (
-          <User
-            className="p-0 m-0"
-            avatarProps={{
-              radius: "lg",
-              src: `${data.photo}`,
-            }}
-            name={null}
-          ></User>
+          <div className="flex flex-col items-center gap-1">
+            <User
+              className="p-0 m-0"
+              avatarProps={{
+                radius: "lg",
+                src: `${data.photo}`,
+              }}
+              name={null}
+            ></User>
+            {isOneDayItem ? (
+              <Chip size="sm" color="success" variant="flat" className="h-5 text-[10px]">
+                1-Day
+              </Chip>
+            ) : (
+              <Chip size="sm" color="default" variant="flat" className="h-5 text-[10px]">
+                Normal
+              </Chip>
+            )}
+          </div>
         );
       case "store": {
         const sid = data?.storeId ?? data?.store_id;
@@ -1234,7 +1988,11 @@ export const BuyCard = (props: any) => {
               className=" bg-gray-200 lg:w-unit-10 lg:h-unit-10 lg:min-h-unit-8 ml:min-h-unit-6 xm:min-h-unit-6 mm:min-h-unit-6 xm:min-w-unit-6 xm:w-unit-4 xm:h-unit-4 mm:min-w-unit-6 mm:w-unit-4 mm:h-unit-4 ml:min-w-unit-6 ml:w-unit-4 ml:h-unit-4"
               isIconOnly
               onPress={onOpen}
-              onClick={() => setDeleteId(data.productId)}
+              onClick={() => {
+                setDeleteLineItem(data);
+                setDeleteId(data.productId);
+                onOpen();
+              }}
               size="md"
             >
               <IconDelete fill="#ff0000" />
@@ -1244,7 +2002,7 @@ export const BuyCard = (props: any) => {
       default:
         return <p className="m-0 p-0">{data?.[columnKey]}</p>;
     }
-  }, [storesById]);
+  }, [storesById, oneDayProductIdSet, isOneDayShopping]);
 
   useEffect(() => {
     if (userId) {
@@ -1260,6 +2018,42 @@ export const BuyCard = (props: any) => {
       }));
     }
   }, [userId, cart]);
+
+  const renderCartTable = (items: any[], title: string, accentClass: string) => (
+    <div className={`mb-3 rounded-lg border ${accentClass} overflow-hidden`}>
+      <div className="px-3 py-2 text-sm font-semibold bg-white/80">{title}</div>
+      <Table
+        isHeaderSticky
+        classNames={{
+          base: "max-h-[200px] overflow-hidden",
+          table: "w-full",
+        }}
+      >
+        <TableHeader columns={columns} className="sticky top-0 bg-white z-10">
+          {(column) => (
+            <TableColumn
+              className="ps-0 m-0"
+              key={column.uid}
+              align={column.uid === "actions" ? "center" : "start"}
+            >
+              {column.name}
+            </TableColumn>
+          )}
+        </TableHeader>
+        <TableBody items={items} className="max-h-[200px] overflow-y-auto p-0 m-0">
+          {(item: any) => (
+            <TableRow key={item?._lineKey ?? item?.id ?? item?.productId} className="p-0 m-0">
+              {(columnKey) => (
+                <TableCell className="p-1 m-0">
+                  {renderCell(item, columnKey)}
+                </TableCell>
+              )}
+            </TableRow>
+          )}
+        </TableBody>
+      </Table>
+    </div>
+  );
 
   return (
     <>
@@ -1298,43 +2092,22 @@ export const BuyCard = (props: any) => {
             <ModalBody className="p-0 m-0 mt-1 pt-2">
               <div className="grid xm:grid-cols-1 mm:grid-cols-1  sm:grid-cols-1 ml:grid-cols-1 md:grid-cols-2 lg:grid-cols-2 xl:grid-cols-2 2xl:grid-cols-2 3xl:grid-cols-2 4xl:grid-cols-2">
                 {!isSelectAddress && isOpenCartModal.type === "Product" ? <div className="">
-                  {cart?.data?.length > 0 && <Table
-                    isHeaderSticky
-                    classNames={{
-                      base: "xm:max-h-[250px] mm:max-h-[250px] ml:max-h-[250px] md:max-h-[340px] lg:max-h-[340px] xl:max-h-[340px] 2xl:max-h-[340px] 3xl:max-h-[340px] overflow-hidden",
-                      table: "w-full",
-                    }}
-                  >
-                    <TableHeader
-                      columns={columns}
-                      className="sticky top-0 bg-white z-10"
-                    >
-                      {(column) => (
-                        <TableColumn
-                          className="ps-0 m-0"
-                          key={column.uid}
-                          align={column.uid === "actions" ? "center" : "start"}
-                        >
-                          {column.name}
-                        </TableColumn>
-                      )}
-                    </TableHeader>
-
-                    <TableBody
-                      items={cart?.data}
-                      className="max-h-[340px] overflow-y-auto p-0 m-0"
-                    >
-                      {(item: any) => (
-                        <TableRow key={item?.["id"]} className="p-0 m-0">
-                          {(columnKey) => (
-                            <TableCell className="p-1 m-0">
-                              {renderCell(item, columnKey)}
-                            </TableCell>
-                          )}
-                        </TableRow>
-                      )}
-                    </TableBody>
-                  </Table>}
+                  {cart?.data?.length > 0 && (
+                    <>
+                      {oneDayCartItems.length > 0 &&
+                        renderCartTable(
+                          oneDayCartItems,
+                          `One-Day Delivery (${oneDayCartItems.length} item${oneDayCartItems.length === 1 ? "" : "s"})`,
+                          "border-emerald-200"
+                        )}
+                      {standardCartItems.length > 0 &&
+                        renderCartTable(
+                          standardCartItems,
+                          `Standard Delivery (${standardCartItems.length} item${standardCartItems.length === 1 ? "" : "s"})`,
+                          "border-slate-200"
+                        )}
+                    </>
+                  )}
                   {cart?.data?.length <= 0 && (
                     <p className="text-center my-3">No Item in Your Cart</p>
                   )}
@@ -1355,7 +2128,21 @@ export const BuyCard = (props: any) => {
                   <div className="BuycarBg mx-3">
                     {/* Address Update Form */}
                     <div className="p-4 border-t dark:border-gray-700">
-                      <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">Delivery Address</h3>
+                      <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
+                        {isPlacingStandardOrder
+                          ? "Standard delivery address"
+                          : "Delivery Address"}
+                      </h3>
+                      {hasMixedCart && isPlacingOneDayOrder && (
+                        <p className="text-xs text-amber-800 mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+                          Switch to <strong>Standard delivery</strong> in the cart panel to order standard items. One-day items use GPS only.
+                        </p>
+                      )}
+                      {oneDayCartItems.length > 0 && isPlacingStandardOrder && (
+                        <p className="text-xs text-emerald-800 mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
+                          One-day items stay in your cart — checkout them separately after this standard order.
+                        </p>
+                      )}
                       {addresses?.data?.length > 0 && (
                         <div className="space-y-3 mb-4">
                           <RadioGroup
@@ -1602,37 +2389,121 @@ export const BuyCard = (props: any) => {
                       <>
                         <div className="flex justify-between py-1 mx-3 font-medium text-sm m-1">
                           <div>
-                            Total Products (<b>{cart?.data?.length}</b> Items )
+                            {hasMixedCart ? (
+                              <>
+                                This order (
+                                <b>{activeCheckoutItems.length}</b>{" "}
+                                {isPlacingOneDayOrder ? "one-day" : "standard"} item
+                                {activeCheckoutItems.length === 1 ? "" : "s"})
+                              </>
+                            ) : (
+                              <>
+                                Total Products (<b>{activeCheckoutItems.length}</b> Items )
+                              </>
+                            )}
                           </div>
                           <div>
-                            {" "}
                             Rs :{" "}
-                            {cart?.data
-                              ?.reduce(
-                                (sum, item) => sum + item.price * item.qty,
-                                0
-                              ) // Multiply price with qty
-                              .toFixed(2) // Ensures two decimal places
+                            {activeSubtotal
+                              .toFixed(2)
                               .replace(/\B(?=(\d{3})+(?!\d))/g, ",")}
                           </div>
                         </div>
+                        {hasMixedCart && (
+                          <div className="mx-3 mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-3">
+                            <p className="text-sm font-semibold text-amber-950 mb-2 m-0">
+                              Order separately — choose which items to checkout now
+                            </p>
+                            <RadioGroup
+                              size="sm"
+                              value={checkoutBatch}
+                              onValueChange={(v) => {
+                                setCheckoutBatch(v as "one_day" | "standard");
+                                setIsSelectAddress(false);
+                              }}
+                            >
+                              <Radio value="one_day" color="success">
+                                One-day delivery ({oneDayCartItems.length} item
+                                {oneDayCartItems.length === 1 ? "" : "s"}) — ₹
+                                {(
+                                  oneDaySubtotal +
+                                  Number(oneDayQuote?.deliveryCharge ?? 0)
+                                ).toLocaleString("en-IN")}
+                              </Radio>
+                              <Radio value="standard" color="primary">
+                                Standard delivery ({standardCartItems.length} item
+                                {standardCartItems.length === 1 ? "" : "s"}) — ₹
+                                {standardSubtotal.toLocaleString("en-IN")}
+                              </Radio>
+                            </RadioGroup>
+                          </div>
+                        )}
 
                         <div className="flex justify-between py-1 mx-3 font-medium text-sm m-1">
                           <div>Delivery Charge</div>
-                          <div> Free</div>
+                          <div>
+                            {isPlacingOneDayOrder ? (
+                              isQuotingOneDay ? (
+                                "Calculating..."
+                              ) : oneDayQuote?.serviceable ? (
+                                oneDayDeliveryCharge > 0 ? (
+                                  `₹${oneDayDeliveryCharge.toLocaleString()}`
+                                ) : (
+                                  "Free"
+                                )
+                              ) : hasOneDayLocation ? (
+                                "Check location"
+                              ) : (
+                                "Use location"
+                              )
+                            ) : (
+                              "Free"
+                            )}
+                          </div>
                         </div>
+                        {isPlacingOneDayOrder && (
+                          <div className="mx-3 mb-2 text-xs text-emerald-800 font-medium">
+                            One-day order — delivered today to your location.
+                          </div>
+                        )}
+                        {isPlacingStandardOrder && hasMixedCart && (
+                          <div className="mx-3 mb-2 text-xs text-slate-600 font-medium">
+                            Standard order — ships to your delivery address.
+                          </div>
+                        )}
                         <Divider orientation="horizontal" className="my-3.5" />
+                        <div className="flex justify-between py-1 mx-3 text-sm text-primary m-1">
+                          <div>Pay now ({checkoutPaymentSummary.label})</div>
+                          <div>
+                            Rs.{" "}
+                            {checkoutPaymentSummary.payNow
+                              .toFixed(2)
+                              .replace(/\B(?=(\d{3})+(?!\d))/g, ",")}
+                          </div>
+                        </div>
+                        {checkoutPaymentSummary.balance > 0 && (
+                          <div className="flex justify-between py-0.5 mx-3 text-xs text-slate-600 m-1">
+                            <div>Balance on delivery</div>
+                            <div>
+                              Rs.{" "}
+                              {checkoutPaymentSummary.balance
+                                .toFixed(2)
+                                .replace(/\B(?=(\d{3})+(?!\d))/g, ",")}
+                            </div>
+                          </div>
+                        )}
+                        {checkoutPayMode === "full" && (
+                          <div className="mx-3 mb-1 text-xs text-emerald-700 font-medium">
+                            Fully paid online — nothing to pay on delivery.
+                          </div>
+                        )}
                         <div className="flex justify-between py-1 mx-3 text-base font-medium  m-1">
                           <div>Total Amount</div>
                           <div>
                             {" "}
                             Rs.{" "}
-                            {cart?.data
-                              ?.reduce(
-                                (sum, item) => sum + parseFloat(item.price) * parseFloat(item.qty),
-                                0
-                              ) // Multiply price with qty
-                              .toFixed(2) // Ensures two decimal places
+                            {orderGrandTotal
+                              .toFixed(2)
                               .replace(/\B(?=(\d{3})+(?!\d))/g, ",")}
                           </div>
                         </div>
@@ -1642,6 +2513,223 @@ export const BuyCard = (props: any) => {
                     <>
                       <Divider orientation="horizontal" className="my-2" />
                       <div className="paymetoptionBg mx-3 mt-2 rounded-lg relative pb-2">
+                        {isOneDayShopping && (
+                          <div className="mx-3 mt-2 mb-1 rounded-lg border border-emerald-300 bg-emerald-100 px-3 py-2 text-xs font-medium text-emerald-900">
+                            Pay {ORDER_ADVANCE_PERCENT}% or 100% online to place your one-day order.
+                          </div>
+                        )}
+                        {oneDayCartItems.length > 0 && isPlacingOneDayOrder && (
+                          <div className="mx-3 mt-2 mb-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-3">
+                            <p className="text-sm font-semibold text-emerald-900 mb-2">
+                              One-Day Delivery ({oneDayCartItems.length} item
+                              {oneDayCartItems.length === 1 ? "" : "s"})
+                            </p>
+                            {!hasMixedCart && (
+                            <RadioGroup
+                              size="sm"
+                              value={oneDayDeliveryChoice}
+                              onValueChange={(v) =>
+                                setOneDayDeliveryChoice(v as "one_day" | "standard")
+                              }
+                            >
+                              <Radio value="one_day" color="success">
+                                Deliver today (1-Day)
+                              </Radio>
+                              {!isOneDayShopping && (
+                                <Radio value="standard">Use standard delivery</Radio>
+                              )}
+                            </RadioGroup>
+                            )}
+                            {(hasMixedCart || oneDayDeliveryChoice === "one_day") && (
+                              <div className="mt-2 text-xs text-emerald-800">
+                                <div className="rounded-lg border border-emerald-200 bg-white/90 px-3 py-2 mb-2 space-y-2">
+                                  <div className="flex items-start gap-2">
+                                    <Tooltip content="Use my current location" showArrow>
+                                      <Button
+                                        isIconOnly
+                                        size="sm"
+                                        color="success"
+                                        variant="flat"
+                                        aria-label="Use current location"
+                                        isLoading={isFetchingOneDayLocation}
+                                        onPress={captureCurrentLocation}
+                                      >
+                                        <IconLocation fill="#16a34a" width={20} height={20} />
+                                      </Button>
+                                    </Tooltip>
+                                    <div className="flex-1 min-w-0">
+                                      <p className="font-semibold text-emerald-900">
+                                        Current location
+                                      </p>
+                                      {hasOneDayLocation ? (
+                                        <p className="truncate font-mono text-[11px]">
+                                          {Number(oneDayCustomerLat).toFixed(5)},{" "}
+                                          {Number(oneDayCustomerLng).toFixed(5)}
+                                        </p>
+                                      ) : (
+                                        <p className="text-emerald-700">
+                                          Use GPS or paste a Google Maps link below
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="border-t border-emerald-100 pt-2">
+                                    <p className="font-semibold text-emerald-900 mb-1">
+                                      Google Maps location
+                                    </p>
+                                    <p className="text-[10px] text-emerald-700 mb-1.5">
+                                      Paste a Google Maps link or coordinates (lat, lng)
+                                    </p>
+                                    <div className="flex gap-2 items-start">
+                                      <textarea
+                                        rows={2}
+                                        placeholder="Paste full Google Maps URL or lat, lng (e.g. 13.08, 80.21)"
+                                        value={oneDayLocationInput}
+                                        onChange={(e) => setOneDayLocationInput(e.target.value)}
+                                        onPaste={handleOneDayLocationPaste}
+                                        onKeyDown={(e) => {
+                                          e.stopPropagation();
+                                          if (e.key === "Enter" && !e.shiftKey) {
+                                            e.preventDefault();
+                                            applyOneDayLocationFromInput();
+                                          }
+                                        }}
+                                        className="flex-1 min-w-0 rounded-lg border border-emerald-200 bg-white px-2 py-1.5 text-[11px] text-emerald-950 placeholder:text-emerald-600/70 focus:outline-none focus:ring-2 focus:ring-emerald-300 resize-y"
+                                      />
+                                      <Button
+                                        size="sm"
+                                        color="success"
+                                        variant="flat"
+                                        className="shrink-0"
+                                        onPress={() => applyOneDayLocationFromInput()}
+                                      >
+                                        Apply
+                                      </Button>
+                                    </div>
+                                  </div>
+                                  <div className="border-t border-emerald-100 pt-2">
+                                    <p className="font-semibold text-emerald-900">
+                                      Shop location
+                                      {activeOneDayStoreName
+                                        ? ` · ${activeOneDayStoreName}`
+                                        : ""}
+                                    </p>
+                                    {hasStoreGps ? (
+                                      <>
+                                        <p className="truncate font-mono text-[11px]">
+                                          {activeStoreLat.toFixed(5)}, {activeStoreLng.toFixed(5)}
+                                        </p>
+                                        {activeOneDayStoreMapsUrl && (
+                                          <a
+                                            href={activeOneDayStoreMapsUrl}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="text-[11px] text-emerald-700 underline"
+                                          >
+                                            Open in Google Maps
+                                          </a>
+                                        )}
+                                      </>
+                                    ) : (
+                                      <p className="text-amber-700">
+                                        Add a Google Maps link in store details or GPS in one-day settings
+                                      </p>
+                                    )}
+                                  </div>
+                                  {oneDayDistanceKm != null && (
+                                    <div className="border-t border-emerald-100 pt-2">
+                                      <p className="font-semibold text-emerald-900">
+                                        Distance to shop
+                                      </p>
+                                      <p className="text-sm font-bold text-emerald-800">
+                                        {oneDayDistanceKm.toFixed(2)} km
+                                        {maxOneDayRadiusKm != null && (
+                                          <span className="font-normal text-emerald-700">
+                                            {" "}
+                                            · max {maxOneDayRadiusKm} km
+                                          </span>
+                                        )}
+                                      </p>
+                                    </div>
+                                  )}
+                                </div>
+                                {isQuotingOneDay ? (
+                                  "Checking delivery to your location..."
+                                ) : oneDayQuote?.serviceable ? (
+                                  <>
+                                    <p>
+                                      {oneDayQuote.promiseText ||
+                                        (oneDayQuote.outsideWorkingHours
+                                          ? "Delivery scheduled for next working day."
+                                          : "Your order will be delivered today.")}
+                                    </p>
+                                    {oneDayQuote.outsideWorkingHours && (
+                                      <p className="text-amber-700 text-xs">
+                                        Store is closed now — order will be processed when the store opens.
+                                      </p>
+                                    )}
+                                    <p>
+                                      Delivery charge: ₹
+                                      {oneDayDeliveryCharge.toLocaleString()}
+                                      {oneDayDistanceKm != null
+                                        ? ` · ${oneDayDistanceKm.toFixed(2)} km from shop`
+                                        : ""}
+                                    </p>
+                                    <p className="font-semibold mt-1 text-emerald-900">
+                                      Pay {ORDER_ADVANCE_PERCENT}% or 100% online below to confirm this order.
+                                    </p>
+                                  </>
+                                ) : oneDayQuote?.reason ? (
+                                  <p className="text-red-600">
+                                    {oneDayQuote.reason}
+                                    {oneDayDistanceKm != null &&
+                                    maxOneDayRadiusKm != null &&
+                                    /radius|km away/i.test(String(oneDayQuote.reason || ""))
+                                      ? ` · You are ${oneDayDistanceKm.toFixed(2)} km away (max ${maxOneDayRadiusKm} km)`
+                                      : ""}
+                                  </p>
+                                ) : hasOneDayLocation ? (
+                                  <p>Checking one-day availability...</p>
+                                ) : (
+                                  <p>Use current location to check one-day availability.</p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {standardCartItems.length > 0 && isPlacingStandardOrder && (
+                          <p className="mx-3 mt-2 text-xs font-medium text-slate-600">
+                            Standard delivery ({standardCartItems.length} item
+                            {standardCartItems.length === 1 ? "" : "s"})
+                          </p>
+                        )}
+                        {isOpenCartModal.type === "Product" && (
+                          <div className="mx-3 mt-2 mb-2 rounded-lg border border-primary-200 bg-primary-50/40 px-3 py-3">
+                            <p className="text-sm font-semibold text-slate-900 mb-2">
+                              How would you like to pay?
+                            </p>
+                            <RadioGroup
+                              size="sm"
+                              value={checkoutPayMode}
+                              onValueChange={(v) =>
+                                setCheckoutPayMode(v as "advance" | "full")
+                              }
+                            >
+                              <Radio value="advance" color="primary">
+                                Pay {ORDER_ADVANCE_PERCENT}% now (₹
+                                {orderAdvanceSummary.advance.toLocaleString("en-IN")}) — balance ₹
+                                {orderAdvanceSummary.balance.toLocaleString("en-IN")} on delivery
+                              </Radio>
+                              <Radio value="full" color="success">
+                                Pay 100% now (₹
+                                {orderGrandTotal.toLocaleString("en-IN")}) — fully paid, nothing on
+                                delivery
+                              </Radio>
+                            </RadioGroup>
+                          </div>
+                        )}
+                        {isOpenCartModal.type === "Service" && (
+                          <>
                         <div className="font-medium paymetoption text-base mx-3 pb-2 pt-2">
                           Payment Options
                         </div>
@@ -1652,7 +2740,6 @@ export const BuyCard = (props: any) => {
                                 value="1"
                                 size="sm"
                                 className="items-center mr-1"
-                                disabled
                               >
                                 Online payment
                               </Radio>
@@ -1663,7 +2750,6 @@ export const BuyCard = (props: any) => {
                                 value="2"
                                 size="sm"
                                 className="items-center mr-1"
-                                disabled
                               >
                                 Pre Order
                               </Radio>
@@ -1671,23 +2757,21 @@ export const BuyCard = (props: any) => {
                             </div>
                           </div>
                           <div className="flex  justify-between items-center mx-3 w-full">
-                            {/* <div className="w-2/4 m-1 items-center flex">
+                            <div className="w-2/4 m-1 items-center flex">
                               <Radio
                                 value="3"
                                 size="sm"
                                 className="items-center mr-1"
-                                disabled
                               >
                                 Cash on Delivery
                               </Radio>
-                              <Tooltip content={"Cash on Delivery means you can pay the amount at the time of delivery."} showArrow className="w-80"><span><IconInfo fill="#FF0000" width={15} className={"mr-2"} /></span></Tooltip>
-                            </div> */}
+                              <Tooltip content={"Pay when your order is delivered to your address."} showArrow className="w-80"><span><IconInfo fill="#FF0000" width={15} className={"mr-2"} /></span></Tooltip>
+                            </div>
                             <div className="w-2/4 m-1 items-center flex">
                               <Radio
                                 value="4"
                                 size="sm"
                                 className="items-center mr-1"
-                                disabled
                               >
                                 Delivery in future
                               </Radio>
@@ -1707,7 +2791,30 @@ export const BuyCard = (props: any) => {
                             </div>
                           )}
                         </RadioGroup>
-                        {isOpenCartModal.type === "Product" && shiprocketStoreIds.length > 0 && (
+                          </>
+                        )}
+                        {isPlacingOneDayOrder && isSelectAddress && hasOneDayLocation && (
+                          <div className="mx-3 mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-3">
+                            <p className="text-sm font-semibold text-emerald-900">
+                              One-day delivery uses your current location
+                            </p>
+                            <p className="text-xs text-emerald-800 mt-2">
+                              GPS: {Number(oneDayCustomerLat).toFixed(5)},{" "}
+                              {Number(oneDayCustomerLng).toFixed(5)}
+                            </p>
+                          </div>
+                        )}
+                        {isPlacingStandardOrder && isSelectAddress && (
+                          <div className="mx-3 mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
+                            <p className="text-sm font-semibold text-slate-900">
+                              Standard delivery address
+                            </p>
+                            <p className="text-xs text-slate-700 mt-2">
+                              {formatDeliveryAddressLine(selectedAddress || addressDetails)}
+                            </p>
+                          </div>
+                        )}
+                        {isOpenCartModal.type === "Product" && shiprocketStoreIds.length > 0 && isPlacingStandardOrder && !isOneDayShopping && (
                           <div className="mx-3 mt-3 rounded-lg border border-slate-200 bg-white/70 p-3">
                             <div className="flex items-center justify-between gap-3">
                               <div className="font-semibold text-sm text-slate-900">
@@ -1786,7 +2893,7 @@ export const BuyCard = (props: any) => {
                             </div>
                           </div>
                         )}
-                        {isOpenCartModal.type === "Product" && localStoreIds.length > 0 && (
+                        {isOpenCartModal.type === "Product" && localStoreIds.length > 0 && !isOneDayCheckout && !isOneDayShopping && (
                           <div className="mx-3 mt-3 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
                             <div className="flex items-center justify-between gap-3">
                               <div className="font-semibold text-sm text-amber-900">
@@ -1833,7 +2940,10 @@ export const BuyCard = (props: any) => {
                                                 {it.size ? ` • ${it.size}` : ""}
                                               </span>
                                               <span className="text-[11px] text-amber-800 font-semibold">
-                                                Delivery: Store will contact / update
+                                                Delivery:{" "}
+                                                {deliveryMethod === "one_day" && oneDayQuote?.serviceable
+                                                  ? `One-day • ${oneDayQuote.promiseText || "Same/next day"}`
+                                                  : "Store will contact / update"}
                                               </span>
                                             </div>
                                             <div className="shrink-0 font-semibold">
@@ -1857,15 +2967,9 @@ export const BuyCard = (props: any) => {
                               className={`me-5 ${cart?.data?.length > 0 ? "" : "cursor-not-allowed"
                                 }`}
                               disabled={cart?.data?.length > 0 ? false : true}
-                              onClick={() => {
-                                if (selectedAddress && isSelectAddress) {
-                                  handleAddOrder()
-                                } else {
-                                  setIsSelectAddress(true)
-                                }
-                              }}
+                              onClick={handleCheckoutClick}
                             >
-                              {isSelectAddress ? "Confirm Order" : "Select delivery address"}
+                              {getCheckoutButtonLabel()}
                             </Button> :
                             <Button
                               size="sm"
@@ -1923,7 +3027,11 @@ export const BuyCard = (props: any) => {
                   Delete Product
                 </ModalHeader>
                 <ModalBody>
-                  Are you sure you want to delete this product ?
+                  {deleteLineItem?._deliveryLine === "oneday"
+                    ? "Remove this one-day item from your cart? Your standard delivery item will stay in the cart."
+                    : deleteLineItem?._deliveryLine === "standard"
+                      ? "Remove this standard delivery item from your cart? Your one-day item will stay in the cart."
+                      : "Are you sure you want to delete this product?"}
                 </ModalBody>
                 <ModalFooter>
                   <Button

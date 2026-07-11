@@ -14,7 +14,8 @@ export const useBoolean = (initialValue = false) => {
 export const authenticate = (user, next) => {
   const now = new Date();
   if (typeof window !== "undefined") {
-    const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    // Keep session 30 days — matches backend cookie; avoids "logged in" UI with dead JWT after 1–2 days
+    const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
     // Persist in both cookies + localStorage (mobile uses local persistence)
     try {
       localStorage.setItem("token", user.token ?? "");

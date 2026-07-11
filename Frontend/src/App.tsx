@@ -4,6 +4,7 @@ import DefaultLayout from "./layout/DefaultLayout.js";
 import Page404 from "./views/pages/page404/Page404.js";
 import Page500 from "./views/pages/page500/Page500.js";
 import { getCookie } from "../src/JsFiles/CommonFunction.mjs";
+import { isAuthenticated, getResolvedUserId } from "./utils/authHelper.mjs";
 import { useGetUserQuery } from "./Service.mjs";
 import { useAppDispatch } from "./Components/Common/hooks.js";
 import { onUpdateStoreList, updateLoginDetails } from "./Components/Common/globalSlice.js";
@@ -26,7 +27,7 @@ function App() {
   // Can be disabled via environment variable: VITE_DISABLE_RIGHT_CLICK=false
   const disableDevTools = import.meta.env.VITE_DISABLE_RIGHT_CLICK !== 'false';
   useDisableRightClick(disableDevTools, false);
-  const id = getCookie("id") || localStorage.getItem("id");
+  const id = getResolvedUserId();
   const dispatch = useAppDispatch();
   const { data, error, refetch } = useGetUserQuery(id, { skip: !id });
   const { data: storeDetails, error: storeDetailsError, refetch: storeDetailsRefetch } = useGetStoresQuery();

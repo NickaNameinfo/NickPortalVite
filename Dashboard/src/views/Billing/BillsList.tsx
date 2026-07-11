@@ -13,71 +13,246 @@ import { TableList } from "../../Components/Table/TableList";
 import { useGetBillsQuery } from "./Service.mjs";
 import { useNavigate } from "react-router-dom";
 import { getCookie } from "../../JsFiles/CommonFunction.mjs";
-import { parseDate, CalendarDate } from "@internationalized/date";
+import { CalendarDate, getLocalTimeZone, today } from "@internationalized/date";
+import { ChevronDownIcon } from "../../Components/Icons";
+
+type DatePreset = "all" | "today" | "week" | "month" | "last30" | "custom";
+
+const DATE_PRESET_OPTIONS: { id: DatePreset; label: string }[] = [
+  { id: "all", label: "All time" },
+  { id: "today", label: "Today" },
+  { id: "week", label: "This week" },
+  { id: "month", label: "This month" },
+  { id: "last30", label: "Last 30 days" },
+  { id: "custom", label: "Custom range" },
+];
+
+const INVOICE_TYPE_OPTIONS = [
+  { id: "all", name: "All types" },
+  { id: "Invoice", name: "Invoice" },
+  { id: "DC", name: "DC" },
+  { id: "Quotation", name: "Quotation" },
+];
+
+const DISCOUNT_FILTER_OPTIONS = [
+  { id: "all", name: "Discount" },
+  { id: "with", name: "With discount" },
+  { id: "without", name: "No discount" },
+];
+
+const TAX_FILTER_OPTIONS = [
+  { id: "all", name: "Tax" },
+  { id: "with", name: "With tax" },
+  { id: "without", name: "No tax" },
+];
+
+const INVOICE_TYPE_COLORS: Record<string, "primary" | "secondary" | "warning" | "default"> = {
+  Invoice: "primary",
+  DC: "secondary",
+  Quotation: "warning",
+};
+
+function resolveDateRange(
+  preset: DatePreset,
+  customStart: CalendarDate | null,
+  customEnd: CalendarDate | null
+): { start: CalendarDate | null; end: CalendarDate | null } {
+  const tz = getLocalTimeZone();
+  const now = today(tz);
+
+  if (preset === "all") return { start: null, end: null };
+  if (preset === "today") return { start: now, end: now };
+  if (preset === "week") {
+    const dayOfWeek = now.toDate(tz).getDay();
+    return { start: now.subtract({ days: dayOfWeek }), end: now };
+  }
+  if (preset === "month") return { start: now.set({ day: 1 }), end: now };
+  if (preset === "last30") return { start: now.subtract({ days: 29 }), end: now };
+  return { start: customStart, end: customEnd };
+}
+
+function billInDateRange(
+  bill: any,
+  start: CalendarDate | null,
+  end: CalendarDate | null
+): boolean {
+  if (!start && !end) return true;
+  if (!bill.createdAt) return false;
+
+  const billDate = new Date(bill.createdAt);
+  billDate.setHours(0, 0, 0, 0);
+
+  if (start && end) {
+    const startDt = new Date(start.year, start.month - 1, start.day);
+    const endDt = new Date(end.year, end.month - 1, end.day);
+    endDt.setHours(23, 59, 59, 999);
+    return billDate >= startDt && billDate <= endDt;
+  }
+  if (start) {
+    const startDt = new Date(start.year, start.month - 1, start.day);
+    return billDate >= startDt;
+  }
+  if (end) {
+    const endDt = new Date(end.year, end.month - 1, end.day);
+    endDt.setHours(23, 59, 59, 999);
+    return billDate <= endDt;
+  }
+  return true;
+}
+
+function formatMoney(value: number) {
+  return `₹${value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
 const BillsList = () => {
   const navigate = useNavigate();
-  const [startDate, setStartDate] = React.useState<CalendarDate | null>(null);
-  const [endDate, setEndDate] = React.useState<CalendarDate | null>(null);
-  
-  const { data, error, refetch } = useGetBillsQuery(Number(getCookie("storeId")), {
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const [datePreset, setDatePreset] = React.useState<DatePreset>("all");
+  const [customStartDate, setCustomStartDate] = React.useState<CalendarDate | null>(null);
+  const [customEndDate, setCustomEndDate] = React.useState<CalendarDate | null>(null);
+  const [invoiceTypeFilter, setInvoiceTypeFilter] = React.useState<Set<string>>(new Set(["all"]));
+  const [discountFilter, setDiscountFilter] = React.useState<Set<string>>(new Set(["all"]));
+  const [taxFilter, setTaxFilter] = React.useState<Set<string>>(new Set(["all"]));
+  const [minAmount, setMinAmount] = React.useState("");
+  const [maxAmount, setMaxAmount] = React.useState("");
+
+  const { data } = useGetBillsQuery(Number(getCookie("storeId")), {
     refetchOnMountOrArgChange: true,
   });
 
-  // Use sample data if API data is not available
   const billsData = data?.data;
 
-  // Filter bills by date range
+  const { start: activeStart, end: activeEnd } = React.useMemo(
+    () => resolveDateRange(datePreset, customStartDate, customEndDate),
+    [datePreset, customStartDate, customEndDate]
+  );
+
   const filteredBillsData = React.useMemo(() => {
     if (!billsData) return [];
-    
-    if (!startDate && !endDate) {
-      return billsData;
-    }
+
+    const query = searchQuery.trim().toLowerCase();
+    const min = minAmount.trim() ? Number(minAmount) : null;
+    const max = maxAmount.trim() ? Number(maxAmount) : null;
+    const invoiceSelected = Array.from(invoiceTypeFilter);
+    const discountSelected = Array.from(discountFilter)[0] ?? "all";
+    const taxSelected = Array.from(taxFilter)[0] ?? "all";
 
     return billsData.filter((bill: any) => {
-      if (!bill.createdAt) return false;
-      
-      const billDate = new Date(bill.createdAt);
-      billDate.setHours(0, 0, 0, 0); // Reset time to start of day
-      
-      if (startDate && endDate) {
-        const start = new Date(startDate.year, startDate.month - 1, startDate.day);
-        const end = new Date(endDate.year, endDate.month - 1, endDate.day);
-        end.setHours(23, 59, 59, 999); // Set to end of day
-        return billDate >= start && billDate <= end;
-      } else if (startDate) {
-        const start = new Date(startDate.year, startDate.month - 1, startDate.day);
-        return billDate >= start;
-      } else if (endDate) {
-        const end = new Date(endDate.year, endDate.month - 1, endDate.day);
-        end.setHours(23, 59, 59, 999); // Set to end of day
-        return billDate <= end;
+      if (!billInDateRange(bill, activeStart, activeEnd)) return false;
+
+      if (query) {
+        const haystack = [
+          bill.id,
+          bill.customerName,
+          bill.customerPhone,
+          bill.customerEmail,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(query)) return false;
       }
-      
+
+      const invoiceType = String(bill.invoiceType || "Invoice");
+      if (!invoiceSelected.includes("all") && !invoiceSelected.includes(invoiceType)) {
+        return false;
+      }
+
+      const discount = Number(bill.discount) || 0;
+      if (discountSelected === "with" && discount <= 0) return false;
+      if (discountSelected === "without" && discount > 0) return false;
+
+      const tax = Number(bill.tax) || 0;
+      if (taxSelected === "with" && tax <= 0) return false;
+      if (taxSelected === "without" && tax > 0) return false;
+
+      const total = Number(bill.total) || 0;
+      if (min != null && !Number.isNaN(min) && total < min) return false;
+      if (max != null && !Number.isNaN(max) && total > max) return false;
+
       return true;
     });
-  }, [billsData, startDate, endDate]);
+  }, [
+    billsData,
+    activeStart,
+    activeEnd,
+    searchQuery,
+    invoiceTypeFilter,
+    discountFilter,
+    taxFilter,
+    minAmount,
+    maxAmount,
+  ]);
 
-  const handleClearDateFilter = () => {
-    setStartDate(null);
-    setEndDate(null);
+  const summary = React.useMemo(() => {
+    const totalAmount = filteredBillsData.reduce(
+      (sum: number, bill: any) => sum + (Number(bill.total) || 0),
+      0
+    );
+    const avg = filteredBillsData.length ? totalAmount / filteredBillsData.length : 0;
+    return { count: filteredBillsData.length, totalAmount, avg };
+  }, [filteredBillsData]);
+
+  const hasActiveFilters =
+    searchQuery.trim().length > 0 ||
+    datePreset !== "all" ||
+    !Array.from(invoiceTypeFilter).includes("all") ||
+    !Array.from(discountFilter).includes("all") ||
+    !Array.from(taxFilter).includes("all") ||
+    minAmount.trim().length > 0 ||
+    maxAmount.trim().length > 0;
+
+  const clearFilters = () => {
+    setSearchQuery("");
+    setDatePreset("all");
+    setCustomStartDate(null);
+    setCustomEndDate(null);
+    setInvoiceTypeFilter(new Set(["all"]));
+    setDiscountFilter(new Set(["all"]));
+    setTaxFilter(new Set(["all"]));
+    setMinAmount("");
+    setMaxAmount("");
   };
+
+  const invoiceTypeLabel = React.useMemo(() => {
+    const selected = Array.from(invoiceTypeFilter);
+    if (selected.includes("all") || selected.length === 0) return "Type";
+    if (selected.length === 1) {
+      return INVOICE_TYPE_OPTIONS.find((o) => o.id === selected[0])?.name ?? "Invoice type";
+    }
+    return `${selected.length} types`;
+  }, [invoiceTypeFilter]);
+
+  const discountFilterLabel =
+    DISCOUNT_FILTER_OPTIONS.find((o) => o.id === Array.from(discountFilter)[0])?.name ??
+    "Discount";
+
+  const taxFilterLabel =
+    TAX_FILTER_OPTIONS.find((o) => o.id === Array.from(taxFilter)[0])?.name ?? "Tax";
+
+  const periodLabel =
+    DATE_PRESET_OPTIONS.find((o) => o.id === datePreset)?.label ?? "Period";
+
+  const filterBtnClass = "h-9 min-h-9 px-2.5 text-sm";
 
   const defaultColumns = [
     "id",
+    "invoiceType",
     "customerName",
-    "total",
+    "customerPhone",
     "subtotal",
     "discount",
     "tax",
+    "total",
     "createdAt",
     "actions",
   ];
 
   const columns = [
     { name: "Bill ID", id: "id", sortable: true },
-    { name: "Customer Name", id: "customerName", sortable: true },
+    { name: "Type", id: "invoiceType", sortable: true },
+    { name: "Customer", id: "customerName", sortable: true },
+    { name: "Phone", id: "customerPhone", sortable: true },
     { name: "Subtotal", id: "subtotal", sortable: true },
     { name: "Discount", id: "discount", sortable: true },
     { name: "Tax", id: "tax", sortable: true },
@@ -86,134 +261,376 @@ const BillsList = () => {
     { name: "Action", id: "actions", sortable: false },
   ];
 
-  const renderCell = React.useCallback((data: any, columnKey: string) => {
-    switch (columnKey) {
-      case "actions":
-        return (
-          <div className="relative flex justify-end items-center gap-2">
-            <Dropdown>
-              <DropdownTrigger>
-                <Button size="sm" variant="flat">
-                  Action
-                </Button>
-              </DropdownTrigger>
-              <DropdownMenu>
-                <DropdownItem
-                  onClick={() => navigate(`/Billing/View/${data.id}`)}
-                >
-                  View
-                </DropdownItem>
-                {/* <DropdownItem
-                  onClick={() => navigate(`/Billing/Edit/${data.id}`)}
-                >
-                  Edit
-                </DropdownItem> */}
-              </DropdownMenu>
-            </Dropdown>
-          </div>
-        );
-      case "total":
-      case "subtotal":
-      case "discount":
-      case "tax":
-        return (
-          <span className="font-medium">₹{Number(data[columnKey]).toFixed(2)}</span>
-        );
-      case "createdAt":
-        return (
-          <span>
-            {data[columnKey]
-              ? new Date(data[columnKey]).toLocaleDateString()
-              : "-"}
-          </span>
-        );
-      default:
-        return data[columnKey] || "-";
-    }
-  }, []);
+  const renderCell = React.useCallback(
+    (row: any, columnKey: string) => {
+      switch (columnKey) {
+        case "actions":
+          return (
+            <div className="relative flex justify-end items-center gap-2">
+              <Dropdown>
+                <DropdownTrigger>
+                  <Button size="sm" variant="flat">
+                    Action
+                  </Button>
+                </DropdownTrigger>
+                <DropdownMenu>
+                  <DropdownItem onPress={() => navigate(`/Billing/View/${row.id}`)}>
+                    View
+                  </DropdownItem>
+                </DropdownMenu>
+              </Dropdown>
+            </div>
+          );
+        case "invoiceType": {
+          const type = String(row.invoiceType || "Invoice");
+          return (
+            <Chip size="sm" variant="flat" color={INVOICE_TYPE_COLORS[type] || "default"}>
+              {type === "DC" ? "DC" : type}
+            </Chip>
+          );
+        }
+        case "total":
+        case "subtotal":
+        case "discount":
+        case "tax":
+          return (
+            <span className="font-medium tabular-nums">
+              {formatMoney(Number(row[columnKey]) || 0)}
+            </span>
+          );
+        case "createdAt":
+          return (
+            <span className="text-sm text-default-600">
+              {row[columnKey]
+                ? new Date(row[columnKey]).toLocaleDateString("en-IN", {
+                    day: "2-digit",
+                    month: "short",
+                    year: "numeric",
+                  })
+                : "—"}
+            </span>
+          );
+        default:
+          return row[columnKey] || "—";
+      }
+    },
+    [navigate]
+  );
 
   return (
-    <div className="mx-2">
-      <div className="flex justify-between items-center gap-2 my-3">
-        <h2 className="text-2xl font-bold">Bills</h2>
-        <div className="flex gap-2 items-center">
-          <Button
-            color="primary"
-            onClick={() => navigate("/Billing/Add")}
-            size="md"
-            variant="flat"
-          >
-            Add New Bill
-          </Button>
+    <div className="max-w-7xl mx-auto px-3 md:px-4 pb-8">
+      <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 my-4 pb-4 border-b border-default-200">
+        <div>
+          <p className="text-xs text-default-500 mb-0.5">Store / Billing</p>
+          <h2 className="text-2xl font-bold text-foreground">Bills</h2>
+          <p className="text-sm text-default-500 mt-0.5">
+            Search, filter, and manage invoices and delivery challans
+          </p>
         </div>
-      </div>
-      
-      {/* Date Range Filter */}
-      <div className="flex flex-wrap gap-3 items-end mb-4 p-3 bg-gray-50 dark:bg-gray-800 rounded-lg">
-        <div className="flex-1 min-w-[200px]">
-          <DatePicker
-            label="Start Date"
-            value={startDate}
-            onChange={setStartDate}
-            variant="bordered"
-            size="sm"
-          />
-        </div>
-        <div className="flex-1 min-w-[200px]">
-          <DatePicker
-            label="End Date"
-            value={endDate}
-            onChange={setEndDate}
-            variant="bordered"
-            size="sm"
-          />
-        </div>
-        <Button
-          color="default"
-          variant="flat"
-          size="md"
-          onClick={handleClearDateFilter}
-          isDisabled={!startDate && !endDate}
-        >
-          Clear Filter
+        <Button color="primary" onPress={() => navigate("/Billing/Add")} size="md">
+          Add new bill
         </Button>
-        {(startDate || endDate) && (
-          <div className="text-sm text-gray-600 dark:text-gray-400">
-            Showing {filteredBillsData.length} of {billsData?.length || 0} bills
+      </header>
+
+      <div className="rounded-lg border border-default-200 bg-content1 shadow-sm px-2.5 py-2 mb-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Input
+            size="sm"
+            className="flex-1 min-w-[200px] max-w-md"
+            aria-label="Search bills"
+            placeholder="Search ID, name, phone, email…"
+            value={searchQuery}
+            onValueChange={setSearchQuery}
+            isClearable
+            onClear={() => setSearchQuery("")}
+            classNames={{ inputWrapper: "h-9 min-h-9" }}
+          />
+
+          <Dropdown>
+            <DropdownTrigger>
+              <Button
+                size="sm"
+                variant="flat"
+                className={filterBtnClass}
+                endContent={<ChevronDownIcon className="text-small" />}
+              >
+                {periodLabel}
+              </Button>
+            </DropdownTrigger>
+            <DropdownMenu
+              disallowEmptySelection
+              aria-label="Period filter"
+              selectedKeys={new Set([datePreset])}
+              selectionMode="single"
+              onSelectionChange={(keys) => {
+                const next = Array.from(keys)[0] as DatePreset | undefined;
+                if (next) setDatePreset(next);
+              }}
+            >
+              {DATE_PRESET_OPTIONS.map((option) => (
+                <DropdownItem key={option.id}>{option.label}</DropdownItem>
+              ))}
+            </DropdownMenu>
+          </Dropdown>
+
+          <Dropdown>
+            <DropdownTrigger>
+              <Button
+                size="sm"
+                variant="flat"
+                className={filterBtnClass}
+                endContent={<ChevronDownIcon className="text-small" />}
+              >
+                {invoiceTypeLabel}
+              </Button>
+            </DropdownTrigger>
+            <DropdownMenu
+              disallowEmptySelection
+              aria-label="Invoice type filter"
+              closeOnSelect={false}
+              selectedKeys={invoiceTypeFilter}
+              selectionMode="multiple"
+              onSelectionChange={(keys) => setInvoiceTypeFilter(keys as Set<string>)}
+            >
+              {INVOICE_TYPE_OPTIONS.map((option) => (
+                <DropdownItem key={option.id}>{option.name}</DropdownItem>
+              ))}
+            </DropdownMenu>
+          </Dropdown>
+
+          <Dropdown>
+            <DropdownTrigger>
+              <Button
+                size="sm"
+                variant="flat"
+                className={filterBtnClass}
+                endContent={<ChevronDownIcon className="text-small" />}
+              >
+                {discountFilterLabel}
+              </Button>
+            </DropdownTrigger>
+            <DropdownMenu
+              disallowEmptySelection
+              aria-label="Discount filter"
+              selectedKeys={discountFilter}
+              selectionMode="single"
+              onSelectionChange={(keys) => setDiscountFilter(keys as Set<string>)}
+            >
+              {DISCOUNT_FILTER_OPTIONS.map((option) => (
+                <DropdownItem key={option.id}>{option.name}</DropdownItem>
+              ))}
+            </DropdownMenu>
+          </Dropdown>
+
+          <Dropdown>
+            <DropdownTrigger>
+              <Button
+                size="sm"
+                variant="flat"
+                className={filterBtnClass}
+                endContent={<ChevronDownIcon className="text-small" />}
+              >
+                {taxFilterLabel}
+              </Button>
+            </DropdownTrigger>
+            <DropdownMenu
+              disallowEmptySelection
+              aria-label="Tax filter"
+              selectedKeys={taxFilter}
+              selectionMode="single"
+              onSelectionChange={(keys) => setTaxFilter(keys as Set<string>)}
+            >
+              {TAX_FILTER_OPTIONS.map((option) => (
+                <DropdownItem key={option.id}>{option.name}</DropdownItem>
+              ))}
+            </DropdownMenu>
+          </Dropdown>
+
+          <Input
+            size="sm"
+            className="w-[72px]"
+            aria-label="Minimum total"
+            type="number"
+            min={0}
+            placeholder="Min ₹"
+            value={minAmount}
+            onValueChange={setMinAmount}
+            classNames={{ inputWrapper: "h-9 min-h-9" }}
+          />
+          <Input
+            size="sm"
+            className="w-[72px]"
+            aria-label="Maximum total"
+            type="number"
+            min={0}
+            placeholder="Max ₹"
+            value={maxAmount}
+            onValueChange={setMaxAmount}
+            classNames={{ inputWrapper: "h-9 min-h-9" }}
+          />
+
+          {hasActiveFilters ? (
+            <Button size="sm" variant="light" className="h-9 min-h-9 px-2" onPress={clearFilters}>
+              Clear
+            </Button>
+          ) : null}
+
+          <div className="hidden lg:flex items-center gap-2 ml-auto text-xs text-default-500 whitespace-nowrap">
+            <span className="font-medium text-foreground">{summary.count} bills</span>
+            <span>·</span>
+            <span>{formatMoney(summary.totalAmount)}</span>
+            {summary.count > 0 ? (
+              <>
+                <span>·</span>
+                <span>avg {formatMoney(summary.avg)}</span>
+              </>
+            ) : null}
+          </div>
+        </div>
+
+        {(datePreset === "custom" || hasActiveFilters) && (
+          <div className="flex flex-wrap items-center gap-1.5 mt-1.5 pt-1.5 border-t border-default-100">
+            {datePreset === "custom" ? (
+              <>
+                <DatePicker
+                  aria-label="From date"
+                  value={customStartDate}
+                  onChange={setCustomStartDate}
+                  variant="bordered"
+                  size="sm"
+                  className="w-[130px]"
+                  classNames={{ base: "max-w-[130px]", inputWrapper: "h-9 min-h-9" }}
+                />
+                <span className="text-default-400 text-xs">–</span>
+                <DatePicker
+                  aria-label="To date"
+                  value={customEndDate}
+                  onChange={setCustomEndDate}
+                  variant="bordered"
+                  size="sm"
+                  className="w-[130px]"
+                  classNames={{ base: "max-w-[130px]", inputWrapper: "h-9 min-h-9" }}
+                />
+              </>
+            ) : null}
+
+            {hasActiveFilters ? (
+              <div className="flex flex-wrap items-center gap-1 flex-1">
+                {searchQuery.trim() ? (
+                  <Chip size="sm" variant="flat" className="h-6" onClose={() => setSearchQuery("")}>
+                    {searchQuery.trim()}
+                  </Chip>
+                ) : null}
+                {datePreset !== "all" && datePreset !== "custom" ? (
+                  <Chip
+                    size="sm"
+                    variant="flat"
+                    className="h-6"
+                    onClose={() => setDatePreset("all")}
+                  >
+                    {periodLabel}
+                  </Chip>
+                ) : null}
+                {!Array.from(invoiceTypeFilter).includes("all") ? (
+                  <Chip
+                    size="sm"
+                    variant="flat"
+                    className="h-6"
+                    onClose={() => setInvoiceTypeFilter(new Set(["all"]))}
+                  >
+                    {invoiceTypeLabel}
+                  </Chip>
+                ) : null}
+                {!Array.from(discountFilter).includes("all") ? (
+                  <Chip
+                    size="sm"
+                    variant="flat"
+                    className="h-6"
+                    onClose={() => setDiscountFilter(new Set(["all"]))}
+                  >
+                    {discountFilterLabel}
+                  </Chip>
+                ) : null}
+                {!Array.from(taxFilter).includes("all") ? (
+                  <Chip
+                    size="sm"
+                    variant="flat"
+                    className="h-6"
+                    onClose={() => setTaxFilter(new Set(["all"]))}
+                  >
+                    {taxFilterLabel}
+                  </Chip>
+                ) : null}
+                {minAmount.trim() ? (
+                  <Chip size="sm" variant="flat" className="h-6" onClose={() => setMinAmount("")}>
+                    ≥ {formatMoney(Number(minAmount) || 0)}
+                  </Chip>
+                ) : null}
+                {maxAmount.trim() ? (
+                  <Chip size="sm" variant="flat" className="h-6" onClose={() => setMaxAmount("")}>
+                    ≤ {formatMoney(Number(maxAmount) || 0)}
+                  </Chip>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="flex lg:hidden items-center gap-2 ml-auto text-xs text-default-500 whitespace-nowrap">
+              <span className="font-medium text-foreground">{summary.count}</span>
+              <span>{formatMoney(summary.totalAmount)}</span>
+            </div>
           </div>
         )}
+
+        {!hasActiveFilters && datePreset !== "custom" ? (
+          <div className="flex lg:hidden items-center gap-2 mt-1.5 pt-1.5 border-t border-default-100 text-xs text-default-500">
+            <span className="font-medium text-foreground">{summary.count} bills</span>
+            <span>·</span>
+            <span>{formatMoney(summary.totalAmount)}</span>
+            {summary.count > 0 ? (
+              <>
+                <span>·</span>
+                <span>avg {formatMoney(summary.avg)}</span>
+              </>
+            ) : null}
+          </div>
+        ) : null}
       </div>
+
       {billsData && billsData.length > 0 ? (
-        <>
-          {!data?.data && (
-            <div className="mb-4 p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg">
-              <p className="text-sm text-yellow-800 dark:text-yellow-200">
-                <strong>Note:</strong> Displaying sample data. Connect to API to see real bills.
-              </p>
-            </div>
-          )}
-          {filteredBillsData && filteredBillsData.length > 0 ? (
+        filteredBillsData.length > 0 ? (
+          <div className="rounded-xl border border-default-200 bg-content1 shadow-sm p-2 md:p-3">
             <TableList
               defaultCloumns={defaultColumns}
               renderCell={renderCell}
               columns={columns}
               tableItems={filteredBillsData}
-              isStatusFilter={true}
+              isStatusFilter={false}
             />
-          ) : (
-            <div className="text-center py-8">
-              <p className="text-gray-500 dark:text-gray-400">
-                No bills found for the selected date range
-              </p>
-            </div>
-          )}
-        </>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-default-200 bg-default-50 py-12 text-center">
+            <p className="text-default-600 font-medium mb-1">No bills match your filters</p>
+            <p className="text-sm text-default-400 mb-4">
+              Try adjusting the search, date range, or amount limits.
+            </p>
+            <Button size="sm" variant="flat" onPress={clearFilters}>
+              Clear filters
+            </Button>
+          </div>
+        )
       ) : (
-        <p>No bills found</p>
+        <div className="rounded-xl border border-dashed border-default-200 bg-default-50 py-12 text-center">
+          <p className="text-default-600 font-medium mb-1">No bills yet</p>
+          <p className="text-sm text-default-400 mb-4">
+            Create your first bill to start tracking invoices and delivery challans.
+          </p>
+          <Button color="primary" size="sm" onPress={() => navigate("/Billing/Add")}>
+            Add new bill
+          </Button>
+        </div>
       )}
     </div>
   );
 };
 
 export default BillsList;
-

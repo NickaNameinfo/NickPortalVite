@@ -83,17 +83,6 @@ export const _nav = [
               },
             ]
             : []),
-          ...(tempRole === "0"
-            ? [
-              {
-                menuType: "single",
-                name: "Store subscriptions",
-                key: "StoreSubscriptions",
-                link: "/Dashboard/Stores/Subscriptions",
-                icons: <IconHome />,
-              },
-            ]
-            : []),
         ],
       },
     ]
@@ -163,13 +152,17 @@ export const _nav = [
       },
     ]
     : []),
-  {
-    menuType: "single",
-    name: "Subscriptions",
-    key: "Subscriptions",
-    link: "/Subscriptions",
-    icons: <IconHome />,
-  },
+  ...(tempRole !== "3"
+    ? [
+      {
+        menuType: "single",
+        name: "Subscriptions",
+        key: "Subscriptions",
+        link: "/Subscriptions",
+        icons: <IconHome />,
+      },
+    ]
+    : []),
 
   {
     menuType: "multiple",
@@ -259,6 +252,13 @@ export const _nav = [
         name: "Summary",
         key: "Summary",
         link: "/Inventory/Summary",
+        icons: <IconHome />,
+      },
+      {
+        menuType: "single",
+        name: "Outbound",
+        key: "InventoryOutbound",
+        link: "/Inventory/Outbound",
         icons: <IconHome />,
       },
     ],
@@ -356,6 +356,72 @@ export const _nav = [
   //       },
   //     ]
   //   : []),
+  ...(tempRole === "0"
+    ? [
+      {
+        menuType: "multiple",
+        name: "One-Day Delivery",
+        key: "OneDayDelivery",
+        link: "/OneDay/AdminReports/orders",
+        icons: <IconHome />,
+        menuItems: [
+          { menuType: "single", name: "Order Reports", key: "OneDayAdminOrderReports", link: "/OneDay/AdminReports/orders", icons: <IconHome /> },
+          { menuType: "single", name: "Revenue Reports", key: "OneDayAdminRevenueReports", link: "/OneDay/AdminReports/revenue", icons: <IconHome /> },
+        ],
+      },
+      {
+        menuType: "multiple",
+        name: "Rental Store",
+        key: "RentalStore",
+        link: "/Rental/AdminReports/bookings",
+        icons: <IconHome />,
+        menuItems: [
+          { menuType: "single", name: "Booking Reports", key: "RentalAdminBookingReports", link: "/Rental/AdminReports/bookings", icons: <IconHome /> },
+          { menuType: "single", name: "Revenue Reports", key: "RentalAdminRevenueReports", link: "/Rental/AdminReports/revenue", icons: <IconHome /> },
+        ],
+      },
+    ]
+    : []),
+  ...(tempRole === "3"
+    ? [
+      {
+        menuType: "multiple",
+        name: "One-Day Delivery",
+        key: "OneDayDelivery",
+        link: "/OneDay",
+        icons: <IconHome />,
+        menuItems: [
+          { menuType: "single", name: "Overview", key: "OneDayOverview", link: "/OneDay", icons: <IconHome /> },
+          { menuType: "single", name: "Settings", key: "OneDaySettings", link: "/OneDay/Settings", icons: <IconHome /> },
+          { menuType: "single", name: "Products", key: "OneDayProducts", link: "/OneDay/Products", icons: <IconHome /> },
+          { menuType: "single", name: "Employees", key: "OneDayEmployees", link: "/OneDay/Employees", icons: <IconHome /> },
+          { menuType: "single", name: "Orders", key: "OneDayOrders", link: "/OneDay/Orders", icons: <IconHome /> },
+          { menuType: "single", name: "Payment History", key: "OneDayPayments", link: "/OneDay/Payments", icons: <IconHome /> },
+          { menuType: "single", name: "Live Tracking", key: "OneDayLive", link: "/OneDay/LiveTracking", icons: <IconHome /> },
+          { menuType: "single", name: "Reports", key: "OneDayReports", link: "/OneDay/Reports", icons: <IconHome /> },
+        ],
+      },
+    ]
+    : []),
+  ...(tempRole === "3"
+    ? [
+      {
+        menuType: "multiple",
+        name: "Rental Store",
+        key: "RentalStore",
+        link: "/Rental",
+        icons: <IconHome />,
+        menuItems: [
+          { menuType: "single", name: "Overview", key: "RentalOverview", link: "/Rental", icons: <IconHome /> },
+          { menuType: "single", name: "Settings", key: "RentalSettings", link: "/Rental/Settings", icons: <IconHome /> },
+          { menuType: "single", name: "Products", key: "RentalProducts", link: "/Rental/Products", icons: <IconHome /> },
+          { menuType: "single", name: "Bookings", key: "RentalBookings", link: "/Rental/Bookings", icons: <IconHome /> },
+          { menuType: "single", name: "Payments", key: "RentalPayments", link: "/Rental/Payments", icons: <IconHome /> },
+          { menuType: "single", name: "Reports", key: "RentalReports", link: "/Rental/Reports", icons: <IconHome /> },
+        ],
+      },
+    ]
+    : []),
   {
     menuType: "single",
     name: "Billing",

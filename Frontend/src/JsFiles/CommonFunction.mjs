@@ -46,6 +46,10 @@ export function getCookie(name) {
 }
 
 export function eraseCookie(name) {
-  // Erase cookie (try without Secure so it also clears http cookies)
-  document.cookie = name + "=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT; SameSite=Lax";
+  const expired = "Thu, 01 Jan 1970 00:00:01 GMT";
+  // Clear cookie with and without Secure (login may set Secure on HTTPS)
+  document.cookie = `${name}=; Path=/; Expires=${expired}; SameSite=Lax`;
+  if (window.location.protocol === "https:") {
+    document.cookie = `${name}=; Path=/; Expires=${expired}; SameSite=Lax; Secure`;
+  }
 }

@@ -51,6 +51,294 @@ import CategoryModal from "../../Components/CategoryModal";
 import JsBarcode from "jsbarcode";
 import { useGetStoresByIDQuery } from "../Store/Service.mjs";
 import { useAppSelector } from "../../Common/hooks";
+import { useDispatch } from "react-redux";
+import { OneDayApi } from "../OneDayDelivery/Service.mjs";
+
+function isOneDayTruthy(value: unknown) {
+  return value === true || value === 1 || value === "1" || value === "true";
+}
+
+function parseOptionalNumber(value: unknown) {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function buildOneDayPayload(form: Record<string, unknown>) {
+  const oneDayEnabled = isOneDayTruthy(form?.isOneDayEnabled);
+  const trialOnly = oneDayEnabled && isOneDayTruthy(form?.oneDayTrialOnly);
+  return {
+    isOneDayEnabled: oneDayEnabled ? "1" : "0",
+    oneDayPrice: form?.oneDayPrice ? Number(form.oneDayPrice) : null,
+    oneDayMaxQty: form?.oneDayMaxQty ? Number(form.oneDayMaxQty) : null,
+    oneDayTrialOnly: trialOnly ? "1" : "0",
+    oneDayTrialPrice: trialOnly ? parseOptionalNumber(form?.oneDayTrialPrice) : null,
+  };
+}
+
+function generateProductSku(storeOrVendorId: string | number | null | undefined) {
+  const prefix = storeOrVendorId ? String(storeOrVendorId) : "0";
+  return `P${prefix}-${Date.now().toString(36).toUpperCase()}`;
+}
+
+function FormSection({
+  title,
+  description,
+  badge,
+  children,
+  className = "",
+}: {
+  title: string;
+  description?: string;
+  badge?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <section
+      className={`rounded-xl border border-default-200 bg-content1 shadow-sm p-4 md:p-5 mb-4 ${className}`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2 mb-4 pb-3 border-b border-default-100">
+        <div>
+          <h3 className="text-base font-semibold text-foreground">{title}</h3>
+          {description ? (
+            <p className="text-xs text-default-500 mt-1 max-w-2xl">{description}</p>
+          ) : null}
+        </div>
+        {badge}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function SubscriptionStat({
+  label,
+  total,
+  used,
+  accent = "primary",
+}: {
+  label: string;
+  total: React.ReactNode;
+  used: number;
+  accent?: "primary" | "secondary" | "warning";
+}) {
+  const accentClass =
+    accent === "secondary"
+      ? "border-secondary/30 bg-secondary/5"
+      : accent === "warning"
+        ? "border-warning/30 bg-warning/5"
+        : "border-primary/30 bg-primary/5";
+  return (
+    <div className={`rounded-lg border px-3 py-2 min-w-[150px] ${accentClass}`}>
+      <p className="text-[11px] font-medium text-default-500 uppercase tracking-wide">
+        {label}
+      </p>
+      <p className="text-sm mt-1 flex items-center gap-2 flex-wrap">
+        <span>
+          Total{" "}
+          <Chip size="sm" variant="flat" color="success">
+            {total}
+          </Chip>
+        </span>
+        <span>
+          Used{" "}
+          <Chip size="sm" variant="flat" color="danger">
+            {used}
+          </Chip>
+        </span>
+      </p>
+    </div>
+  );
+}
+
+const FREE_ECOMMERCE_FOR_ALL_STORES = true;
+
+function getPlanAccess(
+  subscription: any,
+  usedCount: number,
+  opts?: { alreadyEnabled?: boolean; freeForAll?: boolean; isAdmin?: boolean }
+) {
+  const used = usedCount ?? 0;
+  const paid = Number(subscription?.subscriptionCount ?? 0);
+  const free = Number(subscription?.freeCount ?? 0);
+  const total = paid + free;
+
+  if (opts?.freeForAll || opts?.isAdmin) {
+    return {
+      total: total > 0 ? total : "Unlimited",
+      remaining: Infinity,
+      canEnable: true,
+      remainingLabel: "Free",
+    };
+  }
+
+  const remaining = total - used;
+  const canEnable =
+    total > 0 &&
+    (remaining > 0 || opts?.alreadyEnabled === true);
+
+  return {
+    total,
+    remaining: Math.max(0, remaining),
+    canEnable,
+    remainingLabel: String(Math.max(0, remaining)),
+  };
+}
+
+type SizeEntryRow = {
+  size: string;
+  legacyKey?: string;
+  unitSize: string;
+  qty: string;
+  price: string;
+  discount: string;
+  discountPer: string;
+  total: string;
+  grandTotal: string;
+  id: string;
+};
+
+type SizeMapValue = {
+  unitSize: string;
+  qty: string;
+  price: string;
+  discount: string;
+  discountPer: string;
+  total: string;
+  grandTotal: string;
+};
+
+function buildSizeEntryFromData(
+  sizeKey: string,
+  data: unknown,
+  index: number
+): { size: string; legacyKey: string; value: SizeMapValue } | null {
+  let entryData: Partial<SizeMapValue> & { size?: string; label?: string; name?: string } = {};
+  if (typeof data === "object" && data !== null) {
+    entryData = data as typeof entryData;
+  } else {
+    entryData = { unitSize: String(data ?? ""), qty: "1", price: "", discount: "0" };
+  }
+
+  const legacyKey = String(sizeKey ?? index).trim();
+  // Keep the stored map key as size label so existing products (incl. "0", "1", "10") are unchanged.
+  const size = String(
+    entryData.size || entryData.label || entryData.name || legacyKey || ""
+  ).trim();
+
+  if (!size && !String(entryData.unitSize ?? "").trim() && !String(entryData.price ?? "").trim()) {
+    return null;
+  }
+
+  const price = Number(entryData.price || 0);
+  const discount = Number(entryData.discount || 0);
+  const discountAmount = (price * discount) / 100;
+  const discountedPrice = price - discountAmount;
+  const qtyNum = Number(entryData.qty);
+  const qty =
+    Number.isFinite(qtyNum) && qtyNum > 0
+      ? qtyNum
+      : 1;
+  const total = Number(entryData.total) || discountedPrice * qty;
+
+  const value: SizeMapValue = {
+    unitSize: String(entryData.unitSize ?? ""),
+    qty: String(entryData.qty ?? qty),
+    price: String(entryData.price ?? ""),
+    discount: String(entryData.discount ?? "0"),
+    discountPer: String(entryData.discountPer ?? discountAmount.toFixed(2)),
+    total: String(entryData.total ?? total.toFixed(2)),
+    grandTotal: String(entryData.grandTotal ?? total.toFixed(2)),
+  };
+
+  return { size: size || legacyKey, legacyKey, value };
+}
+
+function parseSizeUnitSizeMapForEditor(raw: unknown): {
+  map: Record<string, SizeMapValue>;
+  entries: SizeEntryRow[];
+} {
+  let parsed: unknown = raw;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return { map: {}, entries: [] };
+    }
+  }
+  if (!parsed || typeof parsed !== "object") {
+    return { map: {}, entries: [] };
+  }
+
+  const map: Record<string, SizeMapValue> = {};
+  const entries: SizeEntryRow[] = [];
+  const rows = Array.isArray(parsed) ? parsed : Object.entries(parsed as Record<string, unknown>);
+
+  rows.forEach((row, index) => {
+    const sizeKey = Array.isArray(parsed)
+      ? String((row as { size?: string })?.size ?? index)
+      : String((row as [string, unknown])[0]);
+    const data = Array.isArray(parsed) ? row : (row as [string, unknown])[1];
+    const built = buildSizeEntryFromData(sizeKey, data, index);
+    if (!built) return;
+    const { size, legacyKey, value } = built;
+    if (map[size]) return;
+    map[size] = value;
+    entries.push({
+      size,
+      legacyKey,
+      unitSize: value.unitSize,
+      qty: value.qty,
+      price: value.price,
+      discount: value.discount,
+      discountPer: value.discountPer,
+      total: value.total,
+      grandTotal: value.grandTotal,
+      id: `size-${index}-${size}`,
+    });
+  });
+
+  return { map, entries };
+}
+
+function buildSizeMapFromEntries(entries: SizeEntryRow[]): Record<string, SizeMapValue> {
+  const map: Record<string, SizeMapValue> = {};
+  entries.forEach((entry, index) => {
+    const size = String(entry.size || entry.legacyKey || "").trim() || `size-${index + 1}`;
+    map[size] = {
+      unitSize: entry.unitSize,
+      qty: entry.qty || "1",
+      price: entry.price,
+      discount: entry.discount || "0",
+      discountPer: entry.discountPer,
+      total: entry.total,
+      grandTotal: entry.grandTotal,
+    };
+  });
+  return map;
+}
+
+function serializeExistingSizeMap(raw: unknown): string {
+  if (!raw) return "";
+  if (typeof raw === "string") return raw;
+  try {
+    return JSON.stringify(raw);
+  } catch {
+    return "";
+  }
+}
+
+function resolveSizeUnitSizeMapForSave(
+  enableSizeManagement: boolean,
+  sizeEntries: SizeEntryRow[],
+  existingRaw: unknown
+): string {
+  if (enableSizeManagement && sizeEntries.length > 0) {
+    return JSON.stringify(buildSizeMapFromEntries(sizeEntries));
+  }
+  return serializeExistingSizeMap(existingRaw);
+}
 
 const AddProducts = () => {
   const {
@@ -59,18 +347,21 @@ const AddProducts = () => {
     reset,
     watch,
     setValue,
+    getValues,
     formState: { errors },
   } = useForm();
   const currentStoreUserId = getCookie("storeId");
   const currentVendorUserId = getCookie("vendorId");
+  const currentRole = getCookie("role");
+  const isAdmin = currentRole === "0";
   const navigate = useNavigate();
   const [isSubscriptionModalOpen, setIsSubscriptionModalOpen] = React.useState(false);
   const [isBarcodeModalOpen, setIsBarcodeModalOpen] = React.useState(false);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = React.useState(false);
   const [barcodeCount, setBarcodeCount] = React.useState<number>(1);
   const [enableSizeManagement, setEnableSizeManagement] = React.useState<boolean>(false);
-  const [sizeUnitSizeMap, setSizeUnitSizeMap] = React.useState<Record<string, { unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string }>>({});
-  const [sizeEntries, setSizeEntries] = React.useState<Array<{ size: string; unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string; id: string }>>([]);
+  const [sizeUnitSizeMap, setSizeUnitSizeMap] = React.useState<Record<string, SizeMapValue>>({});
+  const [sizeEntries, setSizeEntries] = React.useState<SizeEntryRow[]>([]);
   const [newSize, setNewSize] = React.useState<string>("");
   const [newUnitSize, setNewUnitSize] = React.useState<string>("");
   const [newPrice, setNewPrice] = React.useState<string>("");
@@ -111,12 +402,122 @@ const AddProducts = () => {
       return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
     });
   }, [baseSizeOptions, customSizes, sizeExists]);
+
+  const addSizeEntry = React.useCallback(() => {
+    const trimmedSize = String(sizeInputRef.current || newSize || "").trim();
+    if (!trimmedSize) {
+      alert("Please enter a size (e.g. S, M, L, 10, 750ml).");
+      return;
+    }
+    if (!newUnitSize?.trim()) {
+      alert("Please enter unit size.");
+      return;
+    }
+    if (!newPrice?.trim()) {
+      alert("Please enter price.");
+      return;
+    }
+    if (sizeEntries.some((entry) => entry.size.toLowerCase() === trimmedSize.toLowerCase())) {
+      alert(`Size "${trimmedSize}" already exists. Edit it in the table or choose another size.`);
+      return;
+    }
+
+    if (
+      !sizeExists(trimmedSize, baseSizeOptions) &&
+      !sizeExists(trimmedSize, customSizes)
+    ) {
+      setCustomSizes((prev) =>
+        sizeExists(trimmedSize, prev) ? prev : [...prev, trimmedSize]
+      );
+    }
+
+    const price = Number(newPrice) || 0;
+    const discount = Number(newDiscount) || 0;
+    const discountAmount = (price * discount) / 100;
+    const discountedPrice = price - discountAmount;
+    const qty = 1;
+    const total = discountedPrice * qty;
+
+    const newEntry: SizeEntryRow = {
+      size: trimmedSize,
+      unitSize: newUnitSize.trim(),
+      qty: "1",
+      price: newPrice.trim(),
+      discount: String(discount),
+      discountPer: String(discountAmount.toFixed(2)),
+      total: String(total.toFixed(2)),
+      grandTotal: String(total.toFixed(2)),
+      id: `size-${Date.now()}-${Math.random()}`,
+    };
+
+    setSizeEntries((prev) => [...prev, newEntry]);
+    setSizeUnitSizeMap((prev) => ({
+      ...prev,
+      [trimmedSize]: {
+        unitSize: newEntry.unitSize,
+        qty: newEntry.qty,
+        price: newEntry.price,
+        discount: newEntry.discount,
+        discountPer: newEntry.discountPer,
+        total: newEntry.total,
+        grandTotal: newEntry.grandTotal,
+      },
+    }));
+
+    setNewSize("");
+    setNewUnitSize("");
+    setNewPrice("");
+    setNewDiscount("");
+    sizeInputRef.current = "";
+  }, [
+    newSize,
+    newUnitSize,
+    newPrice,
+    newDiscount,
+    sizeEntries,
+    baseSizeOptions,
+    customSizes,
+    sizeExists,
+  ]);
+
+  const updateSizeEntrySize = React.useCallback(
+    (entryId: string, oldSize: string, nextSizeRaw: string) => {
+      const nextSize = nextSizeRaw.trim();
+      if (!nextSize || nextSize.toLowerCase() === oldSize.toLowerCase()) return;
+      if (
+        sizeEntries.some(
+          (e) => e.id !== entryId && e.size.toLowerCase() === nextSize.toLowerCase()
+        )
+      ) {
+        alert(`Size "${nextSize}" already exists.`);
+        return;
+      }
+
+      setSizeUnitSizeMap((prev) => {
+        const next = { ...prev };
+        const data = next[oldSize];
+        if (data) {
+          delete next[oldSize];
+          next[nextSize] = data;
+        }
+        return next;
+      });
+      setSizeEntries((prev) =>
+        prev.map((e) =>
+          e.id === entryId ? { ...e, size: nextSize, legacyKey: nextSize } : e
+        )
+      );
+    },
+    [sizeEntries]
+  );
+
   const [addProducts] = useAddProductMutation();
   const [addStoreProducts] = useAddStoreProductMutation();
   const [addVendorProducts] = useAddVendorProductMutation();
   const [updateProducts] = useUpdateProductMutation();
   const [uploadfile] = useUploadFileMutation();
   const [uploadProductPhotos] = useUploadProductPhotosMutation();
+  const dispatch = useDispatch();
   const { productId } = useParams();
   const [isLoading, setIsLoading] = React.useState<boolean>(false);
   const [selectedFileName, setSelectedFileName] = React.useState<string>("No file selected (file size exceeds 500KB)");
@@ -178,9 +579,14 @@ const AddProducts = () => {
   } = useGetProductsByIdQuery(productId, { skip: !productId, refetchOnMountOrArgChange: true });
 
   React.useEffect(() => {
-    setValue("paymentMode", ["1", "2", "3"]);
-  }, []);
-
+    if (productId) return;
+    const ownerId = currentStoreUserId || currentVendorUserId;
+    if (!ownerId) return;
+    const current = String(getValues("productSku") ?? "").trim();
+    if (!current) {
+      setValue("productSku", generateProductSku(ownerId));
+    }
+  }, [productId, currentStoreUserId, currentVendorUserId, setValue, getValues]);
 
   React.useEffect(() => {
     if (!productId) {
@@ -197,9 +603,16 @@ const AddProducts = () => {
         paymentMode: ["1", "2", "3"],
         isEnableCustomize: false,
         isEnableEcommerce: false,
+        isOneDayEnabled: false,
+        oneDayPrice: "",
+        oneDayMaxQty: "",
+        oneDayTrialOnly: false,
+        oneDayTrialPrice: "",
+        productSku: "",
         serviceType: "Product",
         size: "",
         weight: "",
+        height: "",
         unitSize: "",
       });
       // Reset size entries when creating new product
@@ -223,10 +636,17 @@ const AddProducts = () => {
       setValue("paymentMode", productData?.data?.paymentMode?.split(","));
       setValue("isEnableCustomize", productData?.data?.isEnableCustomize);
       setValue("isEnableEcommerce", productData?.data?.isEnableEcommerce);
+      setValue("isOneDayEnabled", isOneDayTruthy(productData?.data?.isOneDayEnabled));
+      setValue("oneDayPrice", productData?.data?.oneDayPrice ?? "");
+      setValue("oneDayMaxQty", productData?.data?.oneDayMaxQty ?? "");
+      setValue("oneDayTrialOnly", isOneDayTruthy(productData?.data?.oneDayTrialOnly));
+      setValue("oneDayTrialPrice", productData?.data?.oneDayTrialPrice ?? "");
+      setValue("productSku", productData?.data?.productSku?.trim() || `SKU-${productId}`);
       setValue("serviceType", productData?.data?.serviceType);
       setValue("categoryId", productData?.data?.categoryId);
       setValue("size", productData?.data?.size || "");
       setValue("weight", productData?.data?.weight || "");
+      setValue("height", productData?.data?.height || "");
       setValue("unitSize", productData?.data?.unitSize || "");
       // Reset file name when editing
       setSelectedFileName(productData?.data?.photo ? "Current photo (click to change)" : "No file selected");
@@ -267,41 +687,59 @@ const AddProducts = () => {
       // Check if size management is enabled (has sizeUnitSizeMap with multiple entries)
       if (productData?.data?.sizeUnitSizeMap) {
         try {
-          const parsed = typeof productData.data.sizeUnitSizeMap === 'string'
-            ? JSON.parse(productData.data.sizeUnitSizeMap)
-            : productData.data.sizeUnitSizeMap;
-          const entriesCount = Object.keys(parsed || {}).length;
-          setEnableSizeManagement(entriesCount > 0);
-          setSizeUnitSizeMap(parsed || {});
-          // Convert map to array of entries
-          const entries = Object.entries(parsed || {}).map(([size, data], index) => {
-            let entryData: { unitSize?: string; qty?: string; price?: string; discount?: string; discountPer?: string; total?: string; grandTotal?: string };
-            if (typeof data === 'object' && data !== null && 'unitSize' in data) {
-              entryData = data as { unitSize: string; qty?: string; price: string; discount?: string; discountPer?: string; total?: string; grandTotal?: string };
-            } else {
-              entryData = { unitSize: String(data || ''), qty: String(data || ''), price: '', discount: '', discountPer: '', total: '', grandTotal: '' };
-            }
-            // Calculate values if not present
-            const price = Number(entryData.price || 0);
-            const discount = Number(entryData.discount || 0);
-            const discountAmount = (price * discount) / 100;
-            const discountedPrice = price - discountAmount;
-            const qty = Number(entryData.qty || entryData.unitSize || 0);
-            const total = discountedPrice * qty;
+          const rawMap = productData.data.sizeUnitSizeMap;
+          let { map, entries } = parseSizeUnitSizeMapForEditor(rawMap);
 
-            return {
-              size,
-              unitSize: String(entryData.unitSize || ''),
-              qty: String(entryData.qty || entryData.unitSize || ''),
-              price: String(entryData.price || ''),
-              discount: String(entryData.discount || '0'),
-              discountPer: String(entryData.discountPer || discountAmount.toFixed(2)),
-              total: String(entryData.total || total.toFixed(2)),
-              grandTotal: String(entryData.grandTotal || total.toFixed(2)),
-              id: `size-${index}-${Date.now()}`
-            };
-          });
+          // Fallback: keep legacy products readable if strict parse returns nothing
+          if (!entries.length && rawMap) {
+            let parsed: Record<string, unknown> = {};
+            try {
+              parsed =
+                typeof rawMap === "string"
+                  ? JSON.parse(rawMap)
+                  : (rawMap as Record<string, unknown>);
+            } catch {
+              parsed = {};
+            }
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              entries = Object.entries(parsed).map(([size, data], index) => {
+                const built = buildSizeEntryFromData(size, data, index);
+                if (!built) {
+                  return null;
+                }
+                return {
+                  size: built.size,
+                  legacyKey: built.legacyKey,
+                  unitSize: built.value.unitSize,
+                  qty: built.value.qty,
+                  price: built.value.price,
+                  discount: built.value.discount,
+                  discountPer: built.value.discountPer,
+                  total: built.value.total,
+                  grandTotal: built.value.grandTotal,
+                  id: `size-${index}-${built.size}`,
+                };
+              }).filter(Boolean) as SizeEntryRow[];
+              map = buildSizeMapFromEntries(entries);
+            }
+          }
+
+          const hasSizeData =
+            entries.length > 0 ||
+            (typeof rawMap === "string" && rawMap.replace(/\s/g, "").length > 2);
+          setEnableSizeManagement(hasSizeData && entries.length > 0);
+          setSizeUnitSizeMap(map);
           setSizeEntries(entries);
+          const recoveredSizes = entries.map((e) => e.size);
+          setCustomSizes((prev) => {
+            const next = [...prev];
+            recoveredSizes.forEach((s) => {
+              if (s && !sizeExists(s, baseSizeOptions) && !sizeExists(s, next)) {
+                next.push(s);
+              }
+            });
+            return next;
+          });
         } catch (e) {
           setSizeUnitSizeMap({});
           setSizeEntries([]);
@@ -341,6 +779,21 @@ const AddProducts = () => {
   const filteredCustomizeData = productListValues?.filter(
     (item) => item.product.isEnableCustomize === 1
   );
+
+  const ecommerceAccess = React.useMemo(
+    () =>
+      getPlanAccess(ecommerceSubscription, filteredEcommereceData?.length ?? 0, {
+        alreadyEnabled: String(productData?.data?.isEnableEcommerce) === "1",
+        freeForAll: FREE_ECOMMERCE_FOR_ALL_STORES,
+        isAdmin,
+      }),
+    [
+      ecommerceSubscription,
+      filteredEcommereceData?.length,
+      productData?.data?.isEnableEcommerce,
+      isAdmin,
+    ]
+  );
   // const productAddCount = sellingProductValuesData?.data?.subscriptionCount + sellingProductValuesData?.data?.freeCount
 
   console.log(subImages, "subImages24534532");
@@ -354,19 +807,28 @@ const AddProducts = () => {
     //   return;
     // }
 
-    // Only append file if it exists
+    // Only append file if a new file was selected
     if (data.photo) {
       formData.append("file", data.photo);
     }
-    formData.append("storeName", currentStoreUserId ? currentStoreUserId : currentVendorUserId);
-    if (!data.photo) {
+    if (!data.photo && !productId) {
       alert("Please select image");
       setIsLoading(false);
       return;
     }
-    let fileResult = await uploadfile(formData);
-    console.log("Main image upload response:", fileResult);
-    if (!fileResult?.data?.success && !productId) {
+
+    let photoUrl = productData?.data?.photo || "";
+    if (data.photo) {
+      formData.append("storeName", currentStoreUserId ? currentStoreUserId : currentVendorUserId);
+      let fileResult = await uploadfile(formData);
+      console.log("Main image upload response:", fileResult);
+      if (!fileResult?.data?.success && !productId) {
+        setIsLoading(false);
+        return;
+      }
+      photoUrl = fileResult?.data?.fileUrl || photoUrl;
+    } else if (!productId) {
+      alert("Please select image");
       setIsLoading(false);
       return;
     }
@@ -434,23 +896,38 @@ const AddProducts = () => {
 
     let apiParams = {
       ...data,
+      ...(productId ? { id: Number(productId) } : {}),
       subCategoryId: 3,
       childCategoryId: 3,
       slug: `${new Date().getTime()}`,
       createdId: currentStoreUserId ? currentStoreUserId : currentVendorUserId,
       createdType: currentStoreUserId ? "Store" : "Vendor",
-      paymentMode: String(tempFormData?.paymentMode || ""),
+      paymentMode: Array.isArray(tempFormData?.paymentMode)
+        ? tempFormData.paymentMode.join(",")
+        : String(tempFormData?.paymentMode || ""),
       isEnableCustomize: Number(tempFormData?.isEnableCustomize) ? "1" : "0",
       isEnableEcommerce: Number(tempFormData?.isEnableEcommerce) ? "1" : "0",
-      isBooking: bookingSubscription ? "1" : "0",
-      photo: fileResult?.data?.fileUrl,
+      isBooking: Number(tempFormData?.isBooking) ? "1" : "0",
+      photo: photoUrl,
       // Note: productPhotos are now handled separately via /upload-photos endpoint
       serviceType: tempFormData?.serviceType || "Product",
       unitSize: unitSizeForSize,
       qty : tempFormData?.qty || "0",
       total : tempFormData?.total || "0",
       price: defaultPrice || tempFormData?.price || "",
-      sizeUnitSizeMap: enableSizeManagement ? JSON.stringify(sizeUnitSizeMap) : "", // Store the size-unitSize-price mapping only if enabled
+      sizeUnitSizeMap: resolveSizeUnitSizeMapForSave(
+        enableSizeManagement,
+        sizeEntries,
+        productData?.data?.sizeUnitSizeMap
+      ),
+      ...buildOneDayPayload(tempFormData),
+      productSku:
+        String(tempFormData?.productSku ?? "").trim() ||
+        (productId
+          ? `SKU-${productId}`
+          : generateProductSku(currentStoreUserId || currentVendorUserId)),
+      weight: String(tempFormData?.weight ?? "").trim() || null,
+      height: String(tempFormData?.height ?? "").trim() || null,
     };
     if (!productId) {
       const result = await addProducts(apiParams).unwrap();
@@ -492,44 +969,61 @@ const AddProducts = () => {
           }
           
           navigate("/ProductsList");
+          dispatch(OneDayApi.util.invalidateTags(["OneDayProducts"]));
           setIsLoading(false);
         }
       }
     } else {
-      setValue("id", productData?.data?.id);
-      const result = await updateProducts(apiParams).unwrap();
-      const updatedProductId = apiParams?.id || productData?.data?.id;
-      
-      // Use unitSize from the selected size, or fallback to qty
-      const storeUnitSize = unitSizeForSize || apiParams?.qty;
-      const storeResult = await addStoreProducts({
-        supplierId: currentStoreUserId
-          ? currentStoreUserId
-          : currentVendorUserId,
-        productId: updatedProductId,
-        unitSize: storeUnitSize,
-        buyerPrice: apiParams?.total,
-      }).unwrap();
-      
-      if (storeResult && updatedProductId) {
-        // Upload product photos using the new /upload-photos endpoint
-        if (uploadedSubImageUrls.length > 0) {
+      try {
+        const result = await updateProducts(apiParams).unwrap();
+        if (!result?.success) {
+          alert(result?.message || "Product update failed.");
+          setIsLoading(false);
+          return;
+        }
+
+        const updatedProductId = apiParams?.id || productData?.data?.id;
+        const storeUnitSize = unitSizeForSize || apiParams?.qty;
+
+        if (updatedProductId && (currentStoreUserId || currentVendorUserId)) {
           try {
-            const photoUploadResult = await uploadProductPhotos({
+            await addStoreProducts({
+              supplierId: currentStoreUserId
+                ? currentStoreUserId
+                : currentVendorUserId,
               productId: updatedProductId,
-              productPhotos: uploadedSubImageUrls, // Send as array (backend accepts array or JSON string)
+              unitSize: storeUnitSize,
+              buyerPrice: apiParams?.total,
             }).unwrap();
-            console.log("Product photos uploaded successfully:", photoUploadResult);
-          } catch (photoError: any) {
-            console.error("Error uploading product photos:", photoError);
-            // Don't block navigation if photo upload fails
-            alert(photoError?.data?.message || "Product updated but failed to upload some photos. Please try again.");
+          } catch (storeErr: any) {
+            console.warn("Store product link update skipped:", storeErr);
           }
         }
-        
+
+        if (uploadedSubImageUrls.length > 0 && updatedProductId) {
+          try {
+            await uploadProductPhotos({
+              productId: updatedProductId,
+              productPhotos: uploadedSubImageUrls,
+            }).unwrap();
+          } catch (photoError: any) {
+            console.error("Error uploading product photos:", photoError);
+            alert(
+              photoError?.data?.message ||
+                "Product updated but failed to upload some photos. Please try again."
+            );
+          }
+        }
+
         navigate("/ProductsList");
+        dispatch(OneDayApi.util.invalidateTags(["OneDayProducts"]));
+      } catch (updateErr: any) {
+        console.error("Product update error:", updateErr);
+        alert(updateErr?.data?.message || updateErr?.message || "Product update failed.");
+      } finally {
         setIsLoading(false);
       }
+      return;
     }
     setIsLoading(false);
   };
@@ -857,136 +1351,178 @@ const AddProducts = () => {
   };
 
   return (
-    <div className="mx-3">
+    <div className="max-w-6xl mx-auto px-3 md:px-4 pb-10">
       <form onSubmit={handleSubmit(onSubmit)}>
-        <div className="flex items-center justify-between border-b pb-3 mt-2  mb-4">
-          <Chip
-            size="lg"
-            classNames={{
-              // "border-1",
-              base: "bg-gradient-to-br  border-small border-white/60 ",
-              content: "drop-shadow shadow-black text-white",
-            }}
-            startContent={
-              <svg
-                width={18}
-                height={18}
-                viewBox="0 0 24 24"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path
-                  d="M12 2C6.49 2 2 6.49 2 12C2 17.51 6.49 22 12 22C17.51 22 22 17.51 22 12C22 6.49 17.51 2 12 2ZM16.78 9.7L11.11 15.37C10.97 15.51 10.78 15.59 10.58 15.59C10.38 15.59 10.19 15.51 10.05 15.37L7.22 12.54C6.93 12.25 6.93 11.77 7.22 11.48C7.51 11.19 7.99 11.19 8.28 11.48L10.58 13.78L15.72 8.64C16.01 8.35 16.49 8.35 16.78 8.64C17.07 8.93 17.07 9.4 16.78 9.7Z"
-                  fill="green"
-                />
-              </svg>
-            }
-            variant="faded"
-            color="default"
-          >
-            <p className="font-medium  text-black/70">
-              {productData?.data ? "Update Product" : "Add Protuct"}
-            </p>
-          </Chip>
-          <div className="text-center">
-            <Chip variant="flat" color="primary">
-              Total Ecommerce Subscription
-            </Chip>
-            <p className="mt-2">Total : <Chip variant="flat" color="success" size="sm">
-              {(() => {
-                const ecommerceSubscription = currentloginDetails?.data?.subscriptions?.find(
-                  (sub: any) => sub.subscriptionType === "Plan1" && sub.status === "1"
-                );
-                return ecommerceSubscription?.subscriptionCount ?? 0;
-              })()}
-            </Chip> Used : <Chip variant="flat" color="danger" size="sm">{filteredEcommereceData?.length ?? 0}</Chip></p>
-          </div>
-          <div className="text-center">
-            <Chip variant="flat" color="danger">
-              Total Customize Subscription
-            </Chip>
-            <p className="mt-2">Total : <Chip variant="flat" color="success" size="sm">
-              {(() => {
-                const customizeSubscription = currentloginDetails?.data?.subscriptions?.find(
-                  (sub: any) => sub.subscriptionType === "Plan2" && sub.status === "1"
-                );
-                return customizeSubscription?.subscriptionCount ?? 0;
-              })()}
-            </Chip> Used : <Chip variant="flat" color="danger" size="sm">{filteredCustomizeData?.length ?? 0}</Chip></p>
-          </div>
-          {/* <div className="text-center">
-            <Chip variant="flat" color="warning">
-              Total Selling Products Subscription
-            </Chip>
-            <p className="mt-2">Total : <Chip variant="flat" color="success" size="sm">{productAddCount ?? 0}</Chip> Used : <Chip variant="flat" color="danger" size="sm">{productListValues?.length ?? 0}</Chip></p>
-          </div> */}
-          <div className="text-center flex gap-2">
-            <Button
-              color="primary"
-              type="submit"
-              size="md"
-              isLoading={isLoading}
-              isDisabled={isLoading}
-            // className="w-[90px]"
-            >
-              {isLoading ? "...Updating" : productId ? "Update Product" : "Add Product"}
-            </Button>
-            {productId && (
-              <div className="flex items-center gap-2">
+        <header className="sticky top-0 z-20 -mx-3 md:-mx-4 px-3 md:px-4 py-3 mb-5 bg-background/90 backdrop-blur-md border-b border-default-200">
+          <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+            <div>
+              <p className="text-xs text-default-500 mb-1">
+                Products / {productId ? `Edit #${productId}` : "Add new"}
+              </p>
+              <h1 className="text-xl md:text-2xl font-bold text-foreground">
+                {productData?.data ? "Update Product" : "Add Product"}
+              </h1>
+              {productData?.data?.name ? (
+                <p className="text-sm text-default-500 mt-0.5 truncate max-w-md">
+                  {productData.data.name}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <SubscriptionStat
+                label="Ecommerce"
+                total={
+                  FREE_ECOMMERCE_FOR_ALL_STORES
+                    ? ecommerceAccess.total === "Unlimited"
+                      ? "Free"
+                      : ecommerceAccess.total
+                    : ecommerceSubscription?.subscriptionCount ?? 0
+                }
+                used={filteredEcommereceData?.length ?? 0}
+              />
+              <SubscriptionStat
+                label="Customize"
+                accent="secondary"
+                total={
+                  currentloginDetails?.data?.subscriptions?.find(
+                    (sub: any) =>
+                      sub.subscriptionType === "Plan2" && sub.status === "1"
+                  )?.subscriptionCount ?? 0
+                }
+                used={filteredCustomizeData?.length ?? 0}
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-2 xl:justify-end">
+              {productId ? (
                 <Button
-                  color="secondary"
+                  color="default"
+                  variant="flat"
                   size="md"
-                  onClick={() => setIsBarcodeModalOpen(true)}
+                  onPress={() => setIsBarcodeModalOpen(true)}
                 >
-                  Print Barcode
+                  Print label
                 </Button>
-                {(() => {
-                  // Find subscription matching PL1_005 and Plan1
-                  const matchingSubscription = currentloginDetails?.data?.subscriptions?.find(
-                    (sub: any) => 
-                      sub.subscriptionPlan === "PL1_005" && 
-                      sub.subscriptionType === "Plan1" &&
-                      sub.status === "1"
-                  );
-                  
-                  return matchingSubscription ? (
-                    <Chip 
-                      size="sm" 
-                      variant="flat" 
-                      color="primary"
-                      className="text-xs"
-                    >
-                      Plan: {matchingSubscription.subscriptionPlan} 
-                      ({matchingSubscription.subscriptionCount} items)
-                    </Chip>
-                  ) : null;
-                })()}
-              </div>
-            )}
+              ) : null}
+              <Button
+                color="primary"
+                type="submit"
+                size="md"
+                isLoading={isLoading}
+                isDisabled={isLoading}
+              >
+                {isLoading
+                  ? "Saving..."
+                  : productId
+                    ? "Update Product"
+                    : "Add Product"}
+              </Button>
+            </div>
           </div>
-        </div>
-        <div>
-          <div className="mb-4">
+        </header>
+
+        <div className="space-y-1">
+          <FormSection
+            title="Product type"
+            description="Choose whether you are selling a physical/digital product or a service."
+          >
             <Controller
-              name="serviceType" // Changed to reflect a text input
+              name="serviceType"
               control={control}
               rules={{ required: "Please select value" }}
               render={({ field }) => (
-                <RadioGroup label="Type of Product or Service" {...field} orientation="horizontal" className="w-full">
-                  <CustomRadio description="Sell physical or digital products directly through your online platform" value="Product">
+                <RadioGroup
+                  {...field}
+                  orientation="horizontal"
+                  className="w-full gap-4"
+                >
+                  <CustomRadio
+                    description="Sell physical or digital products through your store"
+                    value="Product"
+                  >
                     Online selling product
                   </CustomRadio>
-                  <CustomRadio description="Offer a range of services, such as consulting, training, or support" value="Service">
+                  <CustomRadio
+                    description="Offer consulting, training, support, or other services"
+                    value="Service"
+                  >
                     Providing service
                   </CustomRadio>
                 </RadioGroup>
               )}
             />
-          </div>
-          {
-            tempFormData?.serviceType === "Service" ?
-              <div className="grid grid-cols-2 gap-4 mb-2">
-                <div className="flex gap-2 items-end">
+          </FormSection>
+
+          <FormSection
+            title="Product code"
+            description="Required unique code for inventory, lists, and scanning."
+            badge={
+              productId ? (
+                <Chip size="sm" variant="flat">
+                  System ID #{productId}
+                </Chip>
+              ) : null
+            }
+          >
+            <div className="flex flex-wrap gap-2 items-end">
+              <Controller
+                name="productSku"
+                control={control}
+                rules={{
+                  required: "Product code is required",
+                  validate: (v) =>
+                    String(v ?? "").trim().length > 0 || "Product code is required",
+                }}
+                render={({ field }) => (
+                  <InputNextUI
+                    type="text"
+                    label="Product code"
+                    placeholder="e.g. WD-001"
+                    className="min-w-[260px] flex-1"
+                    isRequired={true}
+                    isInvalid={!!errors?.productSku}
+                    errorMessage={errors?.productSku?.message as string}
+                    {...field}
+                    value={field.value ?? ""}
+                  />
+                )}
+              />
+              <Button
+                type="button"
+                size="md"
+                variant="flat"
+                color="primary"
+                onPress={() => {
+                  const generated = productId
+                    ? `SKU-${productId}`
+                    : generateProductSku(
+                        currentStoreUserId || currentVendorUserId
+                      );
+                  setValue("productSku", generated);
+                }}
+              >
+                Generate
+              </Button>
+            </div>
+            {String(tempFormData?.productSku ?? "").trim() ? (
+              <p className="text-xs text-default-500 mt-3">
+                Code:{" "}
+                <span className="font-mono font-semibold text-foreground">
+                  {String(tempFormData.productSku).trim()}
+                </span>
+              </p>
+            ) : null}
+          </FormSection>
+
+          {tempFormData?.serviceType === "Service" ? (
+              <>
+                <FormSection
+                  title="Basic details"
+                  description="Category, status, and service information."
+                >
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="flex gap-2 items-end md:col-span-2 lg:col-span-1">
                   <div className="flex-1">
                     <Controller
                       name="categoryId" // Changed to reflect a text input
@@ -1124,6 +1660,14 @@ const AddProducts = () => {
                     />
                   )}
                 />
+                </div>
+                </FormSection>
+
+                <FormSection
+                  title="Pricing"
+                  description="Set service price and discount."
+                >
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 <Controller
                   name="price" // Changed to reflect a text input
                   control={control}
@@ -1202,9 +1746,14 @@ const AddProducts = () => {
                     />
                   )}
                 />
+                </div>
+                </FormSection>
 
-                <div className="flex flex-col gap-4">
-                  <div className="flex">
+                <FormSection
+                  title="Service image"
+                  description="Main photo shown on your store (max 500KB)."
+                >
+                <div className="flex flex-col sm:flex-row gap-4 items-start">
                     <Controller
                       name="photo" // Changed to reflect a text input
                       control={control}
@@ -1269,17 +1818,22 @@ const AddProducts = () => {
                     />
                     {/* )} */}
                   </div>
-                </div>
-                <div className="grid grid-cols-2 gap-4 mb-2">
+                </FormSection>
+
+                <FormSection
+                  title="Payment options"
+                  description="How customers can pay for this service."
+                >
                   <Controller
                     name="paymentMode" // Changed to reflect a text input
                     control={control}
                     rules={{ required: "Please enter value" }}
                     render={({ field }) => (
                       <CheckboxGroup
-                        label="Select Payment Type"
+                        label="Payment methods"
                         orientation="horizontal"
                         color="secondary"
+                        classNames={{ wrapper: "gap-4 flex-wrap" }}
                         {...field}
                         defaultValue={["1", "2", "3"]}
                       >
@@ -1289,44 +1843,50 @@ const AddProducts = () => {
                       </CheckboxGroup>
                     )}
                   />
-                </div>
-                <div className="w-100">
-                  <h3 className="mb-1">Subcriptions</h3>
-                  <div className="mb-3 flex">
-                    <Controller
-                      name="isBooking"
-                      control={control}
-                      render={({ field }) => (
-                        <Checkbox
-                          isSelected={
-                            String(tempFormData?.isEnableEcommerce) === "1"
-                              ? true
-                              : false
-                          }
-                          checked={field.value === "1"} // Set checked based on the field's value
-                          onChange={(e) =>
-                            field.onChange(e.target.checked ? "1" : "0")
-                          } // Update value on change
-                          isDisabled={
-                            !bookingSubscription?.subscriptionCount ||
-                            String(productData?.data?.serviceType) === "Service" ||
-                            Number(bookingSubscription?.subscriptionCount) <= 0
-                          }
-                        >
-                          Enable booking
-                          <span className="ml-2">
-                            <Chip variant="flat" color="primary">
-                              {Number(bookingSubscription?.subscriptionCount ?? 0)}
-                            </Chip>
-                          </span>
-                        </Checkbox>
-                      )}
-                    />
-                  </div>
-                </div>
-              </div>
-              : <>
-                <div className="grid grid-cols-2 gap-4 mb-2">
+                </FormSection>
+
+                <FormSection
+                  title="Store features"
+                  description="Optional booking for this service."
+                >
+                  <Controller
+                    name="isBooking"
+                    control={control}
+                    render={({ field }) => (
+                      <Checkbox
+                        isSelected={
+                          String(tempFormData?.isBooking) === "1"
+                            ? true
+                            : false
+                        }
+                        checked={field.value === "1"}
+                        onChange={(e) =>
+                          field.onChange(e.target.checked ? "1" : "0")
+                        }
+                        isDisabled={
+                          !bookingSubscription?.subscriptionCount ||
+                          String(productData?.data?.serviceType) === "Service" ||
+                          Number(bookingSubscription?.subscriptionCount) <= 0
+                        }
+                      >
+                        Enable booking
+                        <span className="ml-2">
+                          <Chip variant="flat" color="primary">
+                            {Number(bookingSubscription?.subscriptionCount ?? 0)}
+                          </Chip>
+                        </span>
+                      </Checkbox>
+                    )}
+                  />
+                </FormSection>
+              </>
+              ) : (
+              <>
+                <FormSection
+                  title="Basic details"
+                  description="Category, visibility, and display name."
+                >
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   <div className="flex gap-2 items-end">
                     <div className="flex-1">
                       <Controller
@@ -1451,7 +2011,15 @@ const AddProducts = () => {
                       />
                     )}
                   />
-                  <div className="col-span-2">
+                </div>
+                </FormSection>
+
+                <FormSection
+                  title="Sizes & pricing"
+                  description="Manage variants by size or set a single price and stock count."
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="md:col-span-2">
                     <div className="flex items-center gap-2 mb-3">
                       <Checkbox
                         isSelected={enableSizeManagement}
@@ -1477,117 +2045,31 @@ const AddProducts = () => {
                         <h4 className="text-sm font-semibold mb-2">Size, Unit Size & Price Management</h4>
 
                         <div className="flex gap-2 mb-3">
-                          <Autocomplete
+                          <Input
                             label="Select Size"
                             variant="bordered"
                             size="sm"
-                            selectedKey={newSize || null}
-                            inputValue={newSize}
-                            onSelectionChange={(key) => {
-                              const selectedValue = key ? String(key) : "";
-                              const trimmedValue = selectedValue.trim();
-                              
-                              if (trimmedValue) {
-                                setNewSize(trimmedValue);
-                                sizeInputRef.current = trimmedValue; // Update ref too
-                                
-                                // If it's a custom value not in the base list, add it to custom sizes
-                                if (!sizeExists(trimmedValue, baseSizeOptions) && 
-                                    !sizeExists(trimmedValue, customSizes)) {
-                                  setCustomSizes(prev => {
-                                    // Check again to avoid duplicates
-                                    if (!sizeExists(trimmedValue, prev)) {
-                                      return [...prev, trimmedValue];
-                                    }
-                                    return prev;
-                                  });
-                                }
-                              } else {
-                                setNewSize("");
-                                sizeInputRef.current = "";
-                              }
-                            }}
-                            onInputChange={(value) => {
-                              // Allow typing custom values - update state as user types
-                              // Also update ref to preserve value during blur
+                            value={newSize}
+                            onChange={(e) => {
+                              const value = e.target.value;
                               sizeInputRef.current = value;
                               setNewSize(value);
                             }}
-                            placeholder="Type to search, select, or add new size"
-                            className="flex-1"
-                            allowsCustomValue={true}
-                            defaultFilter={(textValue, inputValue) => {
-                              if (inputValue === "") return true;
-                              const searchValue = inputValue.toLowerCase();
-                              const itemValue = String(textValue).toLowerCase();
-                              return itemValue.includes(searchValue);
-                            }}
-                            defaultItems={sizeOptions.map((size) => ({
-                              key: size,
-                              value: size,
-                              label: size.toUpperCase(),
-                            }))}
-                            listboxProps={{
-                              emptyContent: newSize && newSize.trim() !== "" && 
-                                !sizeExists(newSize.trim(), sizeOptions)
-                                ? `Press Enter or click outside to add "${newSize.trim()}" as new size`
-                                : "No sizes found"
-                            }}
                             onKeyDown={(e) => {
-                              // Allow Enter key to add custom value
-                              if (e.key === "Enter" && newSize && newSize.trim() !== "") {
-                                const trimmedSize = newSize.trim();
-                                // Check if it's a new custom size
-                                if (!sizeExists(trimmedSize, baseSizeOptions) && 
-                                    !sizeExists(trimmedSize, customSizes)) {
-                                  e.preventDefault();
-                                  setCustomSizes(prev => {
-                                    // Double-check to avoid duplicates
-                                    if (!sizeExists(trimmedSize, prev)) {
-                                      return [...prev, trimmedSize];
-                                    }
-                                    return prev;
-                                  });
-                                }
-                                // Always set the trimmed value
-                                setNewSize(trimmedSize);
-                                sizeInputRef.current = trimmedSize; // Update ref too
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                addSizeEntry();
                               }
                             }}
-                            onBlur={(e) => {
-                              // Use the ref value which is more reliable during blur
-                              const currentValue = sizeInputRef.current || newSize;
-                              
-                              if (currentValue && currentValue.trim() !== "") {
-                                const trimmedSize = currentValue.trim();
-                                
-                                // Check if it's a new custom size and add it
-                                if (!sizeExists(trimmedSize, baseSizeOptions) && 
-                                    !sizeExists(trimmedSize, customSizes)) {
-                                  setCustomSizes(prev => {
-                                    // Double-check to avoid duplicates
-                                    if (!sizeExists(trimmedSize, prev)) {
-                                      return [...prev, trimmedSize];
-                                    }
-                                    return prev;
-                                  });
-                                }
-                                
-                                // Always preserve the trimmed value (don't clear it)
-                                // Use setTimeout to ensure it happens after the blur event
-                                setTimeout(() => {
-                                  setNewSize(trimmedSize);
-                                  sizeInputRef.current = trimmedSize;
-                                }, 0);
-                              }
-                            }}
-                          >
-                            {(size) => (
-                              <AutocompleteItem key={size.key} value={size.value}>
-                                {size.label}
-                              </AutocompleteItem>
-                            )}
-                          </Autocomplete>
+                            placeholder="Type size (S, M, L, 10…) — not unit size"
+                            className="flex-1"
+                            list="size-suggestions-list"
+                          />
+                          <datalist id="size-suggestions-list">
+                            {sizeOptions.map((size) => (
+                              <option key={size} value={size} />
+                            ))}
+                          </datalist>
                           <Input
                             type="text"
                             label="Unit Size"
@@ -1614,82 +2096,8 @@ const AddProducts = () => {
                           <Button
                             color="primary"
                             size="lg"
-                            onClick={() => {
-                              if (newSize && newUnitSize && newPrice) {
-                                const trimmedSize = newSize.trim();
-                                
-                                // If it's a custom size not in base list, ensure it's added to custom sizes
-                                if (trimmedSize && 
-                                    !sizeExists(trimmedSize, baseSizeOptions) && 
-                                    !sizeExists(trimmedSize, customSizes)) {
-                                  setCustomSizes(prev => {
-                                    if (!sizeExists(trimmedSize, prev)) {
-                                      return [...prev, trimmedSize];
-                                    }
-                                    return prev;
-                                  });
-                                }
-                                
-                                // Calculate discount values
-                                const price = Number(newPrice) || 0;
-                                const discount = Number(newDiscount) || 0;
-                                const discountAmount = (price * discount) / 100;
-                                const discountedPrice = price - discountAmount;
-                                const qty = Number(newUnitSize) || 0;
-                                const total = discountedPrice * qty;
-
-                                // Check if size already exists (use trimmed size)
-                                const existingIndex = sizeEntries.findIndex(entry => entry.size === trimmedSize);
-                                if (existingIndex >= 0) {
-                                  // Update existing entry
-                                  const updated = [...sizeEntries];
-                                  updated[existingIndex] = {
-                                    ...updated[existingIndex],
-                                    unitSize: newUnitSize,
-                                    qty: newUnitSize, // Update quantity when unitSize changes
-                                    price: newPrice,
-                                    discount: String(discount),
-                                    discountPer: String(discountAmount.toFixed(2)),
-                                    total: String(total.toFixed(2)),
-                                    grandTotal: String(total.toFixed(2))
-                                  };
-                                  setSizeEntries(updated);
-                                } else {
-                                  // Add new entry (use trimmed size)
-                                  const newEntry = {
-                                    size: trimmedSize,
-                                    unitSize: newUnitSize,
-                                    qty: newUnitSize, // Quantity same as unitSize initially
-                                    price: newPrice,
-                                    discount: String(discount),
-                                    discountPer: String(discountAmount.toFixed(2)),
-                                    total: String(total.toFixed(2)),
-                                    grandTotal: String(total.toFixed(2)),
-                                    id: `size-${Date.now()}-${Math.random()}`
-                                  };
-                                  setSizeEntries([...sizeEntries, newEntry]);
-                                }
-                                // Update the map (use trimmed size)
-                                setSizeUnitSizeMap(prev => ({
-                                  ...prev,
-                                  [trimmedSize]: {
-                                    unitSize: newUnitSize,
-                                    qty: newUnitSize,
-                                    price: newPrice,
-                                    discount: String(discount),
-                                    discountPer: String(discountAmount.toFixed(2)),
-                                    total: String(total.toFixed(2)),
-                                    grandTotal: String(total.toFixed(2))
-                                  }
-                                }));
-                                // Reset inputs
-                                setNewSize("");
-                                setNewUnitSize("");
-                                setNewPrice("");
-                                setNewDiscount("");
-                              }
-                            }}
-                            isDisabled={!newSize || !newUnitSize || !newPrice}
+                            onClick={addSizeEntry}
+                            isDisabled={!newSize?.trim() || !newUnitSize || !newPrice}
                           >
                             Add
                           </Button>
@@ -1722,9 +2130,18 @@ const AddProducts = () => {
                                   return (
                                     <TableRow key={entry.id}>
                                       <TableCell>
-                                        <Chip variant="flat" color="primary">
-                                          {entry.size.toUpperCase()}
-                                        </Chip>
+                                        <Input
+                                          type="text"
+                                          defaultValue={entry.size}
+                                          key={`${entry.id}-${entry.size}`}
+                                          onBlur={(e) =>
+                                            updateSizeEntrySize(entry.id, entry.size, e.target.value)
+                                          }
+                                          size="sm"
+                                          className="w-24"
+                                          placeholder="Size label"
+                                          isInvalid={!entry.size.trim()}
+                                        />
                                       </TableCell>
                                       <TableCell>
                                         <Input
@@ -1755,7 +2172,7 @@ const AddProducts = () => {
                                       <TableCell>
                                         <Input
                                           type="number"
-                                          value={entry.qty || entry.unitSize}
+                                          value={entry.qty || "1"}
                                           onChange={(e) => {
                                             const newQty = e.target.value;
                                             const updated = sizeEntries.map(e =>
@@ -1883,18 +2300,6 @@ const AddProducts = () => {
                     ) : null}
                   </div>
                   <Controller
-                    name="weight"
-                    control={control}
-                    render={({ field }) => (
-                      <InputNextUI
-                        type="text"
-                        label="Weight"
-                        {...field}
-                        placeholder="Enter weight"
-                      />
-                    )}
-                  />
-                  <Controller
                     name="sortDesc" // Changed to reflect a text input
                     control={control}
                     rules={{ required: "Please enter value" }}
@@ -2020,7 +2425,53 @@ const AddProducts = () => {
                     </>
                   )}
 
-                  <div className="flex">
+                </div>
+                </FormSection>
+
+                <FormSection
+                  title="Courier package details"
+                  description="Weight and height used for shipping rate calculation (e.g. Shiprocket)."
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-xl">
+                    <Controller
+                      name="weight"
+                      control={control}
+                      render={({ field }) => (
+                        <InputNextUI
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          label="Weight (kg)"
+                          {...field}
+                          placeholder="e.g. 0.5"
+                          description="Package weight in kilograms"
+                        />
+                      )}
+                    />
+                    <Controller
+                      name="height"
+                      control={control}
+                      render={({ field }) => (
+                        <InputNextUI
+                          type="number"
+                          min={0}
+                          step="0.1"
+                          label="Height (cm)"
+                          {...field}
+                          placeholder="e.g. 10"
+                          description="Package height in centimeters"
+                        />
+                      )}
+                    />
+                  </div>
+                </FormSection>
+
+                <FormSection
+                  title="Product images"
+                  description="Main photo (max 500KB) and up to 3 gallery images."
+                  className="mt-0"
+                >
+                  <div className="flex flex-col sm:flex-row gap-4 items-start">
                     <Controller
                       name="photo"
                       control={control}
@@ -2263,17 +2714,22 @@ const AddProducts = () => {
                       </div>
                     )}
                   </div>
-                </div>
-                <div className="grid grid-cols-2 gap-4 mb-2">
+                </FormSection>
+
+                <FormSection
+                  title="Payment options"
+                  description="How customers can pay for this product."
+                >
                   <Controller
-                    name="paymentMode" // Changed to reflect a text input
+                    name="paymentMode"
                     control={control}
                     rules={{ required: "Please enter value" }}
                     render={({ field }) => (
                       <CheckboxGroup
-                        label="Select Payment Type"
+                        label="Payment methods"
                         orientation="horizontal"
                         color="secondary"
+                        classNames={{ wrapper: "gap-4 flex-wrap" }}
                         {...field}
                         defaultValue={["1", "2", "3"]}
                       >
@@ -2283,9 +2739,99 @@ const AddProducts = () => {
                       </CheckboxGroup>
                     )}
                   />
-                  <div className="w-100">
-                    <h3 className="mb-1">Subcriptions</h3>
-                    <div className="mb-3 flex">
+                </FormSection>
+
+                <FormSection
+                  title="One-day delivery"
+                  description="Same-day delivery settings and optional trial-only orders."
+                  className="border-amber-200/60 bg-amber-50/30"
+                >
+                    <div className="flex flex-wrap gap-4 items-end">
+                      <Controller
+                        name="isOneDayEnabled"
+                        control={control}
+                        render={({ field }) => (
+                          <Checkbox
+                            isSelected={isOneDayTruthy(field.value)}
+                            onValueChange={(checked) => field.onChange(checked)}
+                          >
+                            Available for one-day delivery
+                          </Checkbox>
+                        )}
+                      />
+                      <Controller
+                        name="oneDayPrice"
+                        control={control}
+                        render={({ field }) => (
+                          <InputNextUI
+                            type="number"
+                            label="One-day price (optional)"
+                            placeholder="Uses regular price if empty"
+                            {...field}
+                            value={field.value ?? ""}
+                          />
+                        )}
+                      />
+                      <Controller
+                        name="oneDayMaxQty"
+                        control={control}
+                        render={({ field }) => (
+                          <InputNextUI
+                            type="number"
+                            label="One-day max qty (optional)"
+                            {...field}
+                            value={field.value ?? ""}
+                          />
+                        )}
+                      />
+                    </div>
+                    {isOneDayTruthy(tempFormData?.isOneDayEnabled) && (
+                      <div className="mt-3 pt-3 border-t border-default-200">
+                        <p className="text-sm font-medium mb-2">Trial option</p>
+                        <div className="flex flex-wrap gap-4 items-end">
+                          <Controller
+                            name="oneDayTrialOnly"
+                            control={control}
+                            render={({ field }) => (
+                              <Checkbox
+                                isSelected={isOneDayTruthy(field.value)}
+                                onValueChange={(checked) => {
+                                  field.onChange(checked);
+                                  if (checked) {
+                                    setValue("isOneDayEnabled", true);
+                                  }
+                                }}
+                              >
+                                Trial only — customer orders trial product
+                              </Checkbox>
+                            )}
+                          />
+                          <Controller
+                            name="oneDayTrialPrice"
+                            control={control}
+                            render={({ field }) => (
+                              <InputNextUI
+                                type="number"
+                                label="Trial price (optional)"
+                                placeholder="0 = delivery charge only"
+                                {...field}
+                                value={field.value ?? ""}
+                              />
+                            )}
+                          />
+                        </div>
+                        <p className="text-xs text-default-500 mt-2">
+                          Customer pays delivery charge plus trial price (if set). Full product price is not used.
+                        </p>
+                      </div>
+                    )}
+                </FormSection>
+
+                <FormSection
+                  title="Store features"
+                  description="Enable ecommerce listing and customization for this product."
+                >
+                    <div className="flex flex-col sm:flex-row flex-wrap gap-4">
                       <Controller
                         name="isEnableEcommerce"
                         control={control}
@@ -2301,17 +2847,14 @@ const AddProducts = () => {
                               field.onChange(e.target.checked ? "1" : "0")
                             } // Update value on change
                             isDisabled={
-                              !ecommerceSubscription?.subscriptionCount ||
-                              String(productData?.data?.isEnableEcommerce) === "1" ||
-                              Number(ecommerceSubscription?.subscriptionCount) -
-                              filteredEcommereceData?.length <=
-                              0
+                              !ecommerceAccess.canEnable &&
+                              String(productData?.data?.isEnableEcommerce) !== "1"
                             }
                           >
                             Enable Ecommerce
                             <span className="ml-2">
                               <Chip variant="flat" color="primary">
-                                {Number(ecommerceSubscription?.subscriptionCount ?? 0) - filteredEcommereceData?.length}
+                                {ecommerceAccess.remainingLabel}
                               </Chip>
                             </span>
                           </Checkbox>
@@ -2334,8 +2877,7 @@ const AddProducts = () => {
                               } // Update value on change
                               isDisabled={
                                 !customizeSubscription?.subscriptionCount ||
-                                String(productData?.data?.isEnableCustomize) ===
-                                "1" ||
+                                String(productData?.data?.isEnableCustomize) === "1" ||
                                 Number(customizeSubscription?.subscriptionCount) -
                                 filteredCustomizeData?.length <=
                                 0
@@ -2352,10 +2894,9 @@ const AddProducts = () => {
                         />
                       </span>
                     </div>
-                  </div>
-                </div>
+                </FormSection>
               </>
-          }
+          )}
         </div>
       </form>
       <SubscriptionExpiredModal

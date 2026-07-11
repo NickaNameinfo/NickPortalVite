@@ -42,12 +42,24 @@ import { getCookie } from "../../JsFiles/CommonFunction.mjs";
 import Swal from "sweetalert2";
 import withReactContent from "sweetalert2-react-content";
 import { toast } from "react-toastify";
+import {
+  adjustCartDeliveryQty,
+  removeCartDeliverySplit,
+  getProductDeliveryTotalQty,
+} from "../../utils/shoppingMode.mjs";
+import {
+  isOneDayProductItem,
+  isOneDayTrialOnlyProduct,
+  resolveOneDayLinePrice,
+  resolveOneDayTrialPrice,
+} from "../../utils/productOneDay.mjs";
 
 export const PremiumCard = ({
   item = null,
   isHideImage = false,
   from = null,
   popOverOnClose = null,
+  useOneDayPrice = false,
 }) => {
 
   const [selectedSize, setSelectedSize] = React.useState<string>("");
@@ -57,7 +69,13 @@ export const PremiumCard = ({
   const [selectedImageIndex, setSelectedImageIndex] = React.useState<number>(0);
 
   const onRefresh = useAppSelector((state) => state.globalConfig.onRefreshCart);
+  const shoppingDeliveryMode = useAppSelector(
+    (state) => state.globalConfig.shoppingDeliveryMode
+  );
   const productItem = item.product ? item.product : item;
+  const isTrialOnly = isOneDayTrialOnlyProduct(productItem);
+  const effectiveUseOneDayPrice =
+    useOneDayPrice || shoppingDeliveryMode === "oneday" || isTrialOnly;
   
   // Get all product photos (main + sub photos)
   const allProductPhotos = React.useMemo(() => {
@@ -86,7 +104,7 @@ export const PremiumCard = ({
   React.useEffect(() => {
     setSelectedImageIndex(0);
   }, [productItem?.id]);
-  const userId = getCookie("id");
+  const userId = getCookie("id") || localStorage.getItem("id");
   const { id } = useParams();
   const [addCart] = useAddCartMutation();
   const [updateCart] = useUpdateCartMutation();
@@ -95,11 +113,32 @@ export const PremiumCard = ({
     id: userId,
     productId: productItem?.id,
   };
-  const { data, error, refetch } = useGetCartByProductIdQuery(productId, { skip: !productId });
+  const { data, error, refetch } = useGetCartByProductIdQuery(productId, {
+    skip: !userId || !productItem?.id,
+  });
   const MySwal = withReactContent(Swal);
+
+  const showOneDayBadge =
+    effectiveUseOneDayPrice || isOneDayProductItem(item) || isOneDayProductItem(productItem);
+
+  const resolveOneDayPrice = React.useCallback(() => {
+    if (isTrialOnly) {
+      return resolveOneDayTrialPrice(productItem);
+    }
+    const oneDay = Number(productItem?.oneDayPrice);
+    return oneDay > 0 ? oneDay : null;
+  }, [productItem, isTrialOnly]);
 
   // Parse sizeUnitSizeMap and set initial price
   React.useEffect(() => {
+    if (effectiveUseOneDayPrice) {
+      const oneDay = resolveOneDayLinePrice(productItem);
+      if (oneDay != null) {
+        setCurrentPrice(oneDay);
+        return;
+      }
+    }
+
     if (productItem?.sizeUnitSizeMap) {
       try {
         const parsed = typeof productItem.sizeUnitSizeMap === 'string'
@@ -142,10 +181,18 @@ export const PremiumCard = ({
       const initialPrice = item?.price || productItem?.total || productItem?.price || 0;
       setCurrentPrice(Number(initialPrice));
     }
-  }, [item, productItem, data?.data?.size]);
+  }, [item, productItem, data?.data?.size, effectiveUseOneDayPrice, resolveOneDayPrice]);
 
   // Update price when size changes
   React.useEffect(() => {
+    if (effectiveUseOneDayPrice) {
+      const oneDay = resolveOneDayLinePrice(productItem);
+      if (oneDay != null) {
+        setCurrentPrice(oneDay);
+        return;
+      }
+    }
+
     if (selectedSize && sizeUnitSizeMap && sizeUnitSizeMap[selectedSize]) {
       const sizeData = sizeUnitSizeMap[selectedSize];
       const sizePrice = Number(sizeData.price) || Number(sizeData.total) || Number(sizeData.grandTotal) || 0;
@@ -157,7 +204,7 @@ export const PremiumCard = ({
       const originalPrice = item?.price || productItem?.total || productItem?.price || 0;
       setCurrentPrice(Number(originalPrice));
     }
-  }, [selectedSize, sizeUnitSizeMap, item, productItem]);
+  }, [selectedSize, sizeUnitSizeMap, item, productItem, effectiveUseOneDayPrice, resolveOneDayPrice]);
 
   React.useEffect(() => {
     onRefresh && dispatch(onRefreshCart(false));
@@ -165,8 +212,18 @@ export const PremiumCard = ({
   }, [onRefresh]);
 
   const handleAddCart = async (type) => {
+    if (!userId) {
+      MySwal.fire({
+        title: <p>Please login and continue shopping</p>,
+      });
+      return;
+    }
+
     // Use current price (which may be updated based on size selection)
     const priceToUse = currentPrice > 0 ? currentPrice : (Number(item?.price) || Number(productItem?.total) || Number(productItem?.price) || 0);
+
+    const deliveryLine = effectiveUseOneDayPrice ? "oneday" : "standard";
+    const delta = data?.data ? (type === "add" ? 1 : -1) : 1;
 
     let tempCartValue = {
       productId: productItem?.id,
@@ -186,31 +243,62 @@ export const PremiumCard = ({
       storeId: id,
       size: selectedSize || "",
       weight: selectedWeight || "",
+      ...(deliveryLine === "oneday"
+        ? {
+            deliveryMode: "oneday",
+            isOneDayDelivery: true,
+            ...(isTrialOnly ? { isOneDayTrial: true } : {}),
+          }
+        : { deliveryMode: "standard", isOneDayDelivery: false }),
+    };
+    const applyDeliverySplit = () => {
+      adjustCartDeliveryQty(productItem?.id, deliveryLine, delta, priceToUse);
+      if (getProductDeliveryTotalQty(productItem?.id) === 0) {
+        removeCartDeliverySplit(productItem?.id);
+      }
     };
     if (data?.data) {
       try {
         const result = await updateCart(tempCartValue);
         if (result?.data?.success) {
+          applyDeliverySplit();
           refetch();
           dispatch(onRefreshCart(true));
         }
-      } catch (error) {
+      } catch (error: any) {
         MySwal.fire({
-          title: <p>{error?.data?.error}</p>,
+          title: (
+            <p>
+              {error?.data?.message ||
+                error?.data?.error ||
+                "Could not update cart"}
+            </p>
+          ),
         });
       }
     } else {
       try {
         const result = await addCart(tempCartValue);
         if (result?.data?.success) {
+          applyDeliverySplit();
           refetch();
           dispatch(onRefreshCart(true));
         } else {
-          throw error;
+          MySwal.fire({
+            title: (
+              <p>{result?.data?.message || "Could not add item to cart"}</p>
+            ),
+          });
         }
-      } catch (error) {
+      } catch (error: any) {
         MySwal.fire({
-          title: <p>Please login and continue the shoping</p>,
+          title: (
+            <p>
+              {error?.data?.message ||
+                error?.data?.error ||
+                "Could not add item to cart"}
+            </p>
+          ),
         });
       }
     }
@@ -222,9 +310,14 @@ export const PremiumCard = ({
           <CardBody
             className="overflow-visible p-0 relative"
           >
-            <span className="bg-slate-700 z-50 absolute text-white text-xs font-medium px-2.5 py-1 rounded-ss-xl rounded-ee-xl dark:bg-gray-700 dark:text-gray-300">
+            <span className="bg-slate-700 z-50 absolute top-0 left-0 text-white text-xs font-medium px-2.5 py-1 rounded-ss-xl rounded-ee-xl dark:bg-gray-700 dark:text-gray-300">
               {productItem?.discount ? productItem?.discount : item?.discount} %
             </span>
+            {showOneDayBadge && (
+              <span className="bg-emerald-600 z-50 absolute top-0 right-0 text-white text-xs font-semibold px-2.5 py-1 rounded-se-xl rounded-es-xl shadow-sm">
+                1-Day
+              </span>
+            )}
 
               <div className="relative flex gap-2">
                 <div className="flex-1" onClick={() => {

@@ -50,6 +50,21 @@ interface SelectedProduct {
   sizeUnitSizeMap?: Record<string, { unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string }>; // Store size pricing map
 }
 
+function resolveProductSku(product: any): string {
+  const sku = String(product?.productSku ?? "").trim();
+  if (sku) return sku;
+  const id = product?.id;
+  return id != null ? `SKU-${id}` : "";
+}
+
+function resolveProductSearchText(storeProduct: any): string {
+  const product = storeProduct?.product;
+  if (!product) return "";
+  const name = String(product.name ?? "").trim();
+  const sku = resolveProductSku(product);
+  return [name, sku, product.id].filter(Boolean).join(" ");
+}
+
 const AddBill = () => {
   const storeId = getCookie("storeId");
   const vendorId = getCookie("vendorId");
@@ -300,11 +315,16 @@ const AddBill = () => {
     setLastScannedBarcode(productIdToSearch);
 
     // Try to find in existing products
-    const storeProduct = products.find((p: any) =>
-      p.product?.id?.toString() === productIdToSearch ||
-      p.id?.toString() === productIdToSearch ||
-      p.product?.slug?.toString() === productIdToSearch
-    );
+    const storeProduct = products.find((p: any) => {
+      const product = p.product;
+      const sku = resolveProductSku(product);
+      return (
+        product?.id?.toString() === productIdToSearch ||
+        p.id?.toString() === productIdToSearch ||
+        product?.slug?.toString() === productIdToSearch ||
+        sku.toLowerCase() === productIdToSearch.toLowerCase()
+      );
+    });
 
     if (storeProduct && storeProduct.product) {
       // Auto-add product directly
@@ -808,7 +828,7 @@ const AddBill = () => {
                     <div className="flex-1">
                       <Autocomplete
                         label="Search and Select Product"
-                        placeholder="Type to search products..."
+                        placeholder="Search by product name or code…"
                         selectedKey={
                           selectedProductId ? String(selectedProductId) : null
                         }
@@ -823,12 +843,14 @@ const AddBill = () => {
                           if (!product) return null;
 
                           const displayPrice = storeProduct.price || product.total || product.price || 0;
+                          const productCode = resolveProductSku(product);
+                          const searchText = resolveProductSearchText(storeProduct);
 
                           return (
                             <AutocompleteItem
                               key={storeProduct.id}
                               value={storeProduct.id}
-                              textValue={product.name}
+                              textValue={searchText}
                             >
                               <div className="flex items-center gap-2">
                                 {product.photo && (
@@ -843,6 +865,12 @@ const AddBill = () => {
                                 <div>
                                   <p className="font-medium">{product.name}</p>
                                   <p className="text-sm text-default-500">
+                                    {productCode ? (
+                                      <>
+                                        <span className="font-mono">{productCode}</span>
+                                        <span> · </span>
+                                      </>
+                                    ) : null}
                                     ₹{displayPrice}
                                   </p>
                                 </div>
@@ -1055,13 +1083,9 @@ const AddBill = () => {
                   <Controller
                     name="customerName"
                     control={control}
-                    rules={{ required: "Customer name is required" }}
                     render={({ field }) => (
                       <InputNextUI
                         label="Customer Name"
-                        isRequired
-                        isInvalid={!!errors.customerName}
-                        errorMessage={errors.customerName?.message}
                         {...field}
                       />
                     )}
@@ -1080,10 +1104,14 @@ const AddBill = () => {
                   <Controller
                     name="customerPhone"
                     control={control}
+                    rules={{ required: "Customer phone is required" }}
                     render={({ field }) => (
                       <InputNextUI
                         label="Customer Phone"
                         type="tel"
+                        isRequired
+                        isInvalid={!!errors.customerPhone}
+                        errorMessage={errors.customerPhone?.message}
                         {...field}
                       />
                     )}

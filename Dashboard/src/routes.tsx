@@ -1,4 +1,7 @@
 import React from "react";
+import { Navigate } from "react-router-dom";
+import { gatedLazy } from "../src/views/OneDayDelivery/gatedLazy";
+import { gatedLazy as rentalGatedLazy } from "../src/views/RentalStore/gatedLazy";
 const AddVendors = React.lazy(() => import("../src/views/vendors/Add"));
 const EditVendors = React.lazy(() => import("../src/views/vendors/Add"));
 const VendorsList = React.lazy(() => import("../src/views/vendors/List"));
@@ -50,6 +53,25 @@ const Settings = React.lazy(() => import("../src/views/Settings"));
 const Reports = React.lazy(() => import("../src/views/Reports"));
 const StoreReports = React.lazy(() => import("../src/views/Store/StoreReports"));
 const InvoiceFormats = React.lazy(() => import("../src/views/InvoiceFormats"));
+const OneDayHome = React.lazy(() => import("../src/views/OneDayDelivery/OneDayHome"));
+const OneDaySettings = gatedLazy(() => import("../src/views/OneDayDelivery/Settings"));
+const OneDayProductsList = gatedLazy(() => import("../src/views/OneDayDelivery/ProductsList"));
+const OneDayEmployeesList = gatedLazy(() => import("../src/views/OneDayDelivery/EmployeesList"));
+const OneDayOrdersList = gatedLazy(() => import("../src/views/OneDayDelivery/OrdersList"));
+const OneDayOrderTrack = gatedLazy(() => import("../src/views/OneDayDelivery/OrderTrack"));
+const OneDayLiveTracking = gatedLazy(() => import("../src/views/OneDayDelivery/LiveTracking"));
+const OneDayPaymentHistory = gatedLazy(() => import("../src/views/OneDayDelivery/PaymentHistory"));
+const OneDayReports = gatedLazy(() => import("../src/views/OneDayDelivery/Reports"));
+const OneDayAdminReports = React.lazy(() => import("../src/views/OneDayDelivery/AdminReports"));
+const RentalHome = React.lazy(() => import("../src/views/RentalStore/RentalHome"));
+const RentalSettings = rentalGatedLazy(() => import("../src/views/RentalStore/Settings"));
+const RentalProductsList = rentalGatedLazy(() => import("../src/views/RentalStore/ProductsList"));
+const RentalBookingsList = rentalGatedLazy(() => import("../src/views/RentalStore/BookingsList"));
+const RentalBookingDetail = rentalGatedLazy(() => import("../src/views/RentalStore/BookingDetail"));
+const RentalPayments = rentalGatedLazy(() => import("../src/views/RentalStore/Payments"));
+const RentalReports = rentalGatedLazy(() => import("../src/views/RentalStore/Reports"));
+const RentalAdminReports = React.lazy(() => import("../src/views/RentalStore/AdminReports"));
+const OutboundInventory = React.lazy(() => import("../src/views/Inventory/Outbound"));
 
 const routes = [
   { path: "/", exact: false, name: "Home" },
@@ -105,6 +127,27 @@ const routes = [
   { path: "/StoreReports", name: "Store Reports", element: StoreReports },
   { path: "/Dashboard/StoreReports", name: "Store Reports", element: StoreReports },
   { path: "/InvoiceFormats", name: "Invoice Formats", element: InvoiceFormats },
+  { path: "/OneDay", name: "OneDayHome", element: OneDayHome },
+  { path: "/OneDay/Settings", name: "OneDaySettings", element: OneDaySettings },
+  { path: "/OneDay/Products", name: "OneDayProducts", element: OneDayProductsList },
+  { path: "/OneDay/Employees", name: "OneDayEmployees", element: OneDayEmployeesList },
+  { path: "/OneDay/Orders", name: "OneDayOrders", element: OneDayOrdersList },
+  { path: "/OneDay/Orders/:orderId", name: "OneDayOrderTrack", element: OneDayOrderTrack },
+  { path: "/OneDay/LiveTracking", name: "OneDayLive", element: OneDayLiveTracking },
+  { path: "/OneDay/Reports", name: "OneDayReports", element: OneDayReports },
+  { path: "/OneDay/Payments", name: "OneDayPayments", element: OneDayPaymentHistory },
+  { path: "/OneDay/AdminReports", element: <Navigate to="/OneDay/AdminReports/orders" replace /> },
+  { path: "/OneDay/AdminReports/:tab", name: "OneDayAdminReports", element: OneDayAdminReports },
+  { path: "/Rental", name: "RentalHome", element: RentalHome },
+  { path: "/Rental/Settings", name: "RentalSettings", element: RentalSettings },
+  { path: "/Rental/Products", name: "RentalProducts", element: RentalProductsList },
+  { path: "/Rental/Bookings", name: "RentalBookings", element: RentalBookingsList },
+  { path: "/Rental/Bookings/:orderId", name: "RentalBookingDetail", element: RentalBookingDetail },
+  { path: "/Rental/Payments", name: "RentalPayments", element: RentalPayments },
+  { path: "/Rental/Reports", name: "RentalReports", element: RentalReports },
+  { path: "/Rental/AdminReports", element: <Navigate to="/Rental/AdminReports/bookings" replace /> },
+  { path: "/Rental/AdminReports/:tab", name: "RentalAdminReports", element: RentalAdminReports },
+  { path: "/Inventory/Outbound", name: "InventoryOutbound", element: OutboundInventory },
 ];
 
 export default routes;

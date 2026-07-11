@@ -8,6 +8,7 @@ import {
   Image,
   CardFooter,
   Button,
+  Chip,
 } from "@nextui-org/react";
 import {
   IconCall,
@@ -17,30 +18,90 @@ import {
   IconstoreCardNext,
   Iconwhatsup,
 } from "../Icons";
-import { infoData } from "../../configData";
-import { useGetStoresProductByIDQuery } from "../../views/pages/Store/Service.mjs";
-import { useAppSelector } from "../Common/hooks";
 import { Link, useNavigate } from "react-router-dom";
+import { useGetOneDaySettingsQuery, useGetRentalSettingsQuery } from "../../views/pages/Store/Service.mjs";
 
-export const StoreCard = ({ item = null }) => {
-  // const { data, error, refetch } = useGetStoresProductByIDQuery(
-  //   Number(item?.id)
-  // );
+function isOneDayDeliveryEnabled(value: unknown) {
+  return value === true || value === 1 || value === "1" || value === "true";
+}
 
+function isRentalEnabled(value: unknown) {
+  return value === true || value === 1 || value === "1" || value === "true";
+}
+
+function hasOneDayFlagOnStore(store: any) {
+  if (!store) return false;
+  return (
+    isOneDayDeliveryEnabled(store.oneDayDeliveryEnabled) ||
+    isOneDayDeliveryEnabled(store.oneDayEnabled) ||
+    isOneDayDeliveryEnabled(store.hasOneDayDelivery)
+  );
+}
+
+export const StoreCard = ({ item = null, oneDayMode = false, rentalMode = false }) => {
   const navigate = useNavigate();
+  const enabledOnList = hasOneDayFlagOnStore(item);
+  const rentalOnList = isRentalEnabled(item?.rentalEnabled);
+
+  const { data: oneDaySettings } = useGetOneDaySettingsQuery(Number(item?.id), {
+    skip: !item?.id || enabledOnList || rentalMode,
+  });
+  const { data: rentalSettings } = useGetRentalSettingsQuery(Number(item?.id), {
+    skip: !item?.id || rentalOnList || oneDayMode,
+  });
+
+  const showOneDayDelivery =
+    oneDayMode ||
+    enabledOnList ||
+    isOneDayDeliveryEnabled(oneDaySettings?.data?.oneDayDeliveryEnabled);
+
+  const showRental =
+    rentalMode ||
+    rentalOnList ||
+    isRentalEnabled(rentalSettings?.data?.rentalEnabled);
+
+  const storeDetailsPath = rentalMode
+    ? `/Store/${item?.id}/Rental`
+    : oneDayMode
+      ? `/Store/StoreDetails/${item?.id}?delivery=oneday`
+      : `/Store/StoreDetails/${item?.id}`;
 
   return (
     <Card className="ps-1 Storecard p-0">
       <CardHeader className="pb-0 pt-3 ps-2 flex-col items-start ">
-        <p className="p-0 font-semibold text-base TextMaincolor">
-          {item?.storename}
-        </p>
+        <div className="flex w-full items-center justify-between gap-2 pe-2">
+          <p className="p-0 font-semibold text-base TextMaincolor">
+            {item?.storename}
+          </p>
+          {showOneDayDelivery && !rentalMode && (
+            <Chip
+              size="sm"
+              color="success"
+              variant="flat"
+              className="cursor-pointer shrink-0"
+              onClick={() => navigate(storeDetailsPath)}
+            >
+              1-Day
+            </Chip>
+          )}
+          {showRental && (
+            <Chip
+              size="sm"
+              color="secondary"
+              variant="flat"
+              className="cursor-pointer shrink-0"
+              onClick={() => navigate(`/Store/${item?.id}/Rental`)}
+            >
+              Rent
+            </Chip>
+          )}
+        </div>
       </CardHeader>
       <CardBody className="overflow-visible pt-2 pb-3.5 ps-2 pe-2  ">
         <div className="grid grid-cols-12">
           <div
             className="col-span-5"
-            onClick={() => navigate(`/Store/StoreDetails/${item?.id}`)}
+            onClick={() => navigate(storeDetailsPath)}
           >
             <Image
               isZoomed
@@ -115,7 +176,7 @@ export const StoreCard = ({ item = null }) => {
                     size="sm"
                     className="iconbox"
                     type="button"
-                    onClick={() => navigate(`/Store/StoreDetails/${item?.id}`)}
+                    onClick={() => navigate(storeDetailsPath)}
                   >
                     <IconstoreCardNext fill="#6942CB" />
                   </Button>

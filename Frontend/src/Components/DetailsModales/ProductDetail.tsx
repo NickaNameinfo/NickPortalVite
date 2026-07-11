@@ -18,6 +18,7 @@ import {
   Select,
   SelectItem,
   Input,
+  Chip,
 } from "@nextui-org/react";
 import React from "react";
 import {
@@ -44,6 +45,8 @@ import {
   useAddOrderMutation,
   useAddProductFeedbackMutation,
   useGetProductFeedbackByIdQuery,
+  useGetOneDaySettingsQuery,
+  useQuoteOneDayDeliveryMutation,
 } from "../../views/pages/Store/Service.mjs";
 import {
   onRefreshCart,
@@ -57,6 +60,27 @@ import Swal from "sweetalert2";
 import withReactContent from "sweetalert2-react-content";
 import StarRating from "../Input/Ratings";
 import { BuyCard } from "../Card/BuyCard";
+import {
+  adjustCartDeliveryQty,
+  removeCartDeliverySplit,
+  getProductDeliveryTotalQty,
+  getProductDeliverySplit,
+} from "../../utils/shoppingMode.mjs";
+import {
+  computeClientOneDayQuote,
+  getEffectiveMaxRadiusKm,
+  shouldPreferClientQuote,
+  haversineKm,
+  resolveStoreCoordinates,
+  normalizeStoreRow,
+  parseCustomerLocationInput,
+} from "../../utils/oneDayQuote.mjs";
+import {
+  isOneDayProductItem,
+  isOneDayTrialOnlyProduct,
+  resolveOneDayLinePrice,
+  resolveOneDayTrialPrice,
+} from "../../utils/productOneDay.mjs";
 
 interface ProductDetailProps {
   isOpen: any;
@@ -75,15 +99,42 @@ export const ProductDetail = (props: ProductDetailProps) => {
   const [sizeUnitSizeMap, setSizeUnitSizeMap] = React.useState<Record<string, { unitSize: string; qty: string; price: string; discount: string; discount: string; total: string; grandTotal: string }> | null>(null);
   const [feedback, setFeedback] = React.useState<string>("");
   const [rating, setRating] = React.useState<number>(0);
+  const [orderDeliveryType, setOrderDeliveryType] = React.useState<"oneday" | "standard">("standard");
+  const [oneDayCustomerLat, setOneDayCustomerLat] = React.useState("");
+  const [oneDayCustomerLng, setOneDayCustomerLng] = React.useState("");
+  const [oneDayLocationInput, setOneDayLocationInput] = React.useState("");
+  const [oneDayQuote, setOneDayQuote] = React.useState<any>(null);
+  const [isFetchingOneDayLocation, setIsFetchingOneDayLocation] = React.useState(false);
+  const [orderTabKey, setOrderTabKey] = React.useState<string>("standardOrder");
   const onRefresh = useAppSelector((state) => state.globalConfig.onRefreshCart);
+  const shoppingDeliveryMode = useAppSelector(
+    (state) => state.globalConfig.shoppingDeliveryMode
+  );
+  const useOneDayPrice = shoppingDeliveryMode === "oneday";
   const notify = (value) => toast(value);
   const MySwal = withReactContent(Swal);
   const userId = getCookie("id") || localStorage.getItem("id");
+
+  const storeId = Number(
+    props?.item?.supplierId ??
+      props?.item?.storeId ??
+      props?.item?.store_id ??
+      props?.item?.product?.createdId ??
+      props?.item?.product?.supplierId ??
+      0
+  );
+
   const {
     data: storeDetails,
     error,
     refetch,
-  } = useGetStoresByIdQuery(Number(props?.item?.supplierId), { skip: !Number(props?.item?.supplierId) });
+  } = useGetStoresByIdQuery(storeId, { skip: !storeId });
+
+  const storeRow = React.useMemo(
+    () => normalizeStoreRow(storeDetails),
+    [storeDetails]
+  );
+
   let productId = {
     id: userId,
     productId: props?.item?.product?.id
@@ -103,12 +154,239 @@ export const ProductDetail = (props: ProductDetailProps) => {
   const [addCart] = useAddCartMutation();
   const [updateCart] = useUpdateCartMutation();
   const [addProductFeedback] = useAddProductFeedbackMutation();
+  const [quoteOneDayDelivery, { isLoading: isQuotingOneDay }] =
+    useQuoteOneDayDeliveryMutation();
   const dispatch = useAppDispatch();
   const [index, setIndex] = React.useState(-1);
   const [productImageIndex, setProductImageIndex] = React.useState(-1);
 
   // Get product photos for gallery
   const product = props?.item?.product || props?.item;
+
+  const { data: oneDaySettingsRes } = useGetOneDaySettingsQuery(storeId, {
+    skip: !storeId,
+  });
+
+  const oneDayStoreEnabled =
+    oneDaySettingsRes?.data?.oneDayDeliveryEnabled === true ||
+    oneDaySettingsRes?.data?.oneDayDeliveryEnabled === 1 ||
+    oneDaySettingsRes?.data?.oneDayDeliveryEnabled === "1";
+
+  const resolveOneDayPrice = React.useCallback(() => {
+    const p = props?.item?.product || props?.item;
+    if (isOneDayTrialOnlyProduct(p)) {
+      return resolveOneDayTrialPrice(p);
+    }
+    const oneDay = Number(p?.oneDayPrice);
+    return oneDay > 0 ? oneDay : null;
+  }, [props?.item]);
+
+  const isTrialOnlyProduct = isOneDayTrialOnlyProduct(
+    props?.item?.product || props?.item
+  );
+
+  const showOneDayOption =
+    oneDayStoreEnabled &&
+    (isTrialOnlyProduct ||
+      isOneDayProductItem(props?.item) ||
+      resolveOneDayLinePrice(props?.item?.product || props?.item) != null ||
+      Number(product?.oneDayPrice) > 0);
+
+  React.useEffect(() => {
+    if (!showOneDayOption) {
+      setOrderDeliveryType("standard");
+      setOrderTabKey("standardOrder");
+      return;
+    }
+    if (isTrialOnlyProduct) {
+      setOrderDeliveryType("oneday");
+      setOrderTabKey("oneDayOrder");
+      return;
+    }
+    if (useOneDayPrice || shoppingDeliveryMode === "oneday") {
+      setOrderDeliveryType("oneday");
+      setOrderTabKey("oneDayOrder");
+    }
+  }, [showOneDayOption, isTrialOnlyProduct, useOneDayPrice, shoppingDeliveryMode, props?.item?.product?.id]);
+
+  const captureCurrentLocation = React.useCallback(() => {
+    if (!navigator.geolocation) {
+      toast.error("Geolocation is not supported on this device.");
+      return;
+    }
+    setIsFetchingOneDayLocation(true);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const lat = String(position.coords.latitude);
+        const lng = String(position.coords.longitude);
+        localStorage.setItem("latitude", lat);
+        localStorage.setItem("longitude", lng);
+        setOneDayCustomerLat(lat);
+        setOneDayCustomerLng(lng);
+        setOneDayLocationInput(`${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`);
+        setIsFetchingOneDayLocation(false);
+        toast.success("Current location captured");
+      },
+      (err) => {
+        setIsFetchingOneDayLocation(false);
+        toast.error(err?.message || "Could not get your location");
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+    );
+  }, []);
+
+  const applyOneDayLocationFromInput = React.useCallback(
+    (inputText?: string) => {
+      const source = String(inputText ?? oneDayLocationInput ?? "").trim();
+      if (!source) {
+        toast.error("Paste a Google Maps link or coordinates like 13.08, 80.21");
+        return false;
+      }
+      if (/maps\.app\.goo\.gl|goo\.gl\/maps/i.test(source)) {
+        toast.error(
+          "Short Google Maps links are not supported. Open the link in your browser, copy the full URL from the address bar, then paste it here."
+        );
+        return false;
+      }
+      const parsed = parseCustomerLocationInput(source);
+      if (!parsed) {
+        toast.error("Could not read that location. Paste a full Google Maps URL or lat, lng coordinates.");
+        return false;
+      }
+      const lat = String(parsed.lat);
+      const lng = String(parsed.lng);
+      localStorage.setItem("latitude", lat);
+      localStorage.setItem("longitude", lng);
+      setOneDayCustomerLat(lat);
+      setOneDayCustomerLng(lng);
+      setOneDayLocationInput(`${parsed.lat}, ${parsed.lng}`);
+      toast.success("Delivery location updated");
+      return true;
+    },
+    [oneDayLocationInput]
+  );
+
+  const handleOneDayLocationPaste = React.useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      e.stopPropagation();
+      const pasted = e.clipboardData?.getData("text/plain")?.trim();
+      if (!pasted) return;
+      e.preventDefault();
+      setOneDayLocationInput(pasted);
+      window.setTimeout(() => applyOneDayLocationFromInput(pasted), 0);
+    },
+    [applyOneDayLocationFromInput]
+  );
+
+  React.useEffect(() => {
+    if (!props?.isOpen?.isOpen || !showOneDayOption) return;
+    const lat = localStorage.getItem("latitude");
+    const lng = localStorage.getItem("longitude");
+    if (lat && lng && !oneDayCustomerLat && !oneDayCustomerLng) {
+      setOneDayCustomerLat(lat);
+      setOneDayCustomerLng(lng);
+      setOneDayLocationInput(`${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`);
+    }
+  }, [props?.isOpen?.isOpen, showOneDayOption, oneDayCustomerLat, oneDayCustomerLng]);
+
+  const runOneDayQuote = React.useCallback(async () => {
+    if (!storeId || !oneDayCustomerLat || !oneDayCustomerLng) return;
+    const settingsData = oneDaySettingsRes?.data;
+    const customerLat = Number(oneDayCustomerLat);
+    const customerLng = Number(oneDayCustomerLng);
+    const clientQuote = settingsData
+      ? computeClientOneDayQuote(
+          settingsData,
+          customerLat,
+          customerLng,
+          storeRow
+        )
+      : null;
+    const effectiveMaxRadius = settingsData
+      ? getEffectiveMaxRadiusKm(settingsData)
+      : undefined;
+
+    let apiQuote: any = null;
+    try {
+      const res: any = await quoteOneDayDelivery({
+        storeId,
+        customerLat,
+        customerLng,
+        ...(effectiveMaxRadius != null
+          ? { maxDeliveryRadiusKm: effectiveMaxRadius }
+          : {}),
+      }).unwrap();
+      apiQuote = res?.data ?? res;
+    } catch {
+      apiQuote = null;
+    }
+
+    if (shouldPreferClientQuote(apiQuote, clientQuote)) {
+      setOneDayQuote(clientQuote);
+    } else if (apiQuote) {
+      setOneDayQuote(apiQuote);
+    } else if (clientQuote) {
+      setOneDayQuote(clientQuote);
+    } else {
+      setOneDayQuote(null);
+    }
+  }, [
+    storeId,
+    oneDayCustomerLat,
+    oneDayCustomerLng,
+    oneDaySettingsRes?.data,
+    storeRow,
+    quoteOneDayDelivery,
+  ]);
+
+  React.useEffect(() => {
+    if (orderDeliveryType === "oneday" && oneDayCustomerLat && oneDayCustomerLng) {
+      runOneDayQuote();
+    } else if (orderDeliveryType !== "oneday") {
+      setOneDayQuote(null);
+    }
+  }, [orderDeliveryType, oneDayCustomerLat, oneDayCustomerLng, runOneDayQuote]);
+
+  const oneDaySettingsData = oneDaySettingsRes?.data;
+  const storeCoords = React.useMemo(
+    () => resolveStoreCoordinates(storeRow, oneDaySettingsData),
+    [storeRow, oneDaySettingsData]
+  );
+  const storeLat = storeCoords?.lat;
+  const storeLng = storeCoords?.lng;
+  const hasStoreGps = storeCoords != null;
+  const storeMapsUrl = storeCoords?.locationUrl || null;
+  const hasOneDayLocation = Boolean(oneDayCustomerLat && oneDayCustomerLng);
+
+  const oneDayDistanceKm = React.useMemo(() => {
+    if (oneDayQuote?.distanceKm != null) {
+      return Number(oneDayQuote.distanceKm);
+    }
+    if (!hasOneDayLocation || !hasStoreGps) return null;
+    const customerLat = Number(oneDayCustomerLat);
+    const customerLng = Number(oneDayCustomerLng);
+    if (!Number.isFinite(customerLat) || !Number.isFinite(customerLng)) {
+      return null;
+    }
+    return (
+      Math.round(
+        haversineKm(storeLat, storeLng, customerLat, customerLng) * 100
+      ) / 100
+    );
+  }, [
+    oneDayQuote?.distanceKm,
+    hasOneDayLocation,
+    hasStoreGps,
+    storeLat,
+    storeLng,
+    oneDayCustomerLat,
+    oneDayCustomerLng,
+  ]);
+
+  const maxOneDayRadiusKm = oneDaySettingsData
+    ? getEffectiveMaxRadiusKm(oneDaySettingsData)
+    : oneDayQuote?.maxDeliveryRadiusKm ?? null;
+
   const productPhotos = React.useMemo(() => {
     const photos: Array<{ src: string; width: number; height: number }> = [];
 
@@ -142,6 +420,21 @@ export const ProductDetail = (props: ProductDetailProps) => {
   // Get product ID for feedback
   const productIdForFeedback = props?.item?.product?.id || props?.item?.id;
 
+  const deliverySplit = React.useMemo(
+    () => getProductDeliverySplit(productIdForFeedback),
+    [productIdForFeedback, cart?.data?.qty, onRefresh]
+  );
+
+  const lineCartQty =
+    orderDeliveryType === "oneday"
+      ? deliverySplit.oneday.qty
+      : deliverySplit.standard.qty;
+
+  const selectDeliveryType = (type: "oneday" | "standard") => {
+    setOrderDeliveryType(type);
+    setOrderTabKey(type === "oneday" ? "oneDayOrder" : "standardOrder");
+  };
+
   // Get feedback by product ID (optional - to show existing feedbacks)
   const {
     data: productFeedbackData,
@@ -153,6 +446,15 @@ export const ProductDetail = (props: ProductDetailProps) => {
   // Parse sizeUnitSizeMap and set initial price
   React.useEffect(() => {
     const product = props?.item?.product || props?.item;
+    if (orderDeliveryType === "oneday") {
+      const oneDay = resolveOneDayPrice();
+      if (oneDay != null) {
+        setCurrentPrice(oneDay);
+        setOriginalPrice(oneDay);
+        setCurrentDiscount(0);
+        return;
+      }
+    }
     if (product?.sizeUnitSizeMap) {
       try {
         const parsed = typeof product.sizeUnitSizeMap === 'string'
@@ -208,10 +510,17 @@ export const ProductDetail = (props: ProductDetailProps) => {
       setCurrentDiscount(Number(product?.discount) || 0);
       setCurrentStock(Number(product?.unitSize) || 0);
     }
-  }, [props?.item, cart?.data?.size]);
+  }, [props?.item, cart?.data?.size, orderDeliveryType, resolveOneDayPrice]);
 
   // Update price, discount, and stock when size changes
   React.useEffect(() => {
+    if (orderDeliveryType === "oneday") {
+      const oneDay = resolveOneDayPrice();
+      if (oneDay != null) {
+        setCurrentPrice(oneDay);
+        return;
+      }
+    }
     if (selectedSize && sizeUnitSizeMap && sizeUnitSizeMap[selectedSize]) {
       const sizeData = sizeUnitSizeMap[selectedSize];
       const product = props?.item?.product || props?.item;
@@ -239,7 +548,7 @@ export const ProductDetail = (props: ProductDetailProps) => {
       setCurrentDiscount(Number(product?.discount) || 0);
       setCurrentStock(Number(product?.unitSize) || 0);
     }
-  }, [selectedSize, sizeUnitSizeMap, props?.item]);
+  }, [selectedSize, sizeUnitSizeMap, props?.item, orderDeliveryType, resolveOneDayPrice]);
 
   // React.useEffect(() => {
   //   onRefresh && dispatch(onRefreshCart(false));
@@ -248,10 +557,20 @@ export const ProductDetail = (props: ProductDetailProps) => {
   // }, [onRefresh]);
 
   const handleAddCart = async (type) => {
-    // Use current price (which may be updated based on size selection)
-    // Fallback: prioritize product price over item price (item.price can be 0)
     const product = props?.item?.product || props?.item;
-    const priceToUse = currentPrice > 0 ? currentPrice : (Number(product?.total) || Number(product?.price) || Number(props?.item?.price) || 0);
+    const productId = productIdForFeedback;
+    const deliveryLine = orderDeliveryType;
+    const standardPrice =
+      currentPrice > 0
+        ? currentPrice
+        : Number(product?.total) ||
+          Number(product?.price) ||
+          Number(props?.item?.price) ||
+          0;
+    const priceToUse =
+      deliveryLine === "oneday"
+        ? resolveOneDayPrice() ?? standardPrice
+        : standardPrice;
 
     const storeIdToUse =
       props?.item?.supplierId ??
@@ -261,54 +580,104 @@ export const ProductDetail = (props: ProductDetailProps) => {
       props?.item?.product?.supplierId ??
       "";
 
-    let tempCartValue = {
-      productId: props?.item?.product?.id
-        ? props?.item?.product?.id
-        : props?.item?.id,
-      name: props?.item?.product?.name
-        ? props?.item?.product?.name
-        : props?.item?.name,
+    const split = getProductDeliverySplit(productId);
+    const currentLineQty =
+      deliveryLine === "oneday" ? split.oneday.qty : split.standard.qty;
+    const totalQty = split.oneday.qty + split.standard.qty;
+    const delta = type === "add" ? 1 : -1;
+    const newLineQty = currentLineQty + delta;
+    const newTotalQty = totalQty + delta;
+
+    const stockAvailable =
+      currentStock > 0
+        ? currentStock
+        : selectedSize && sizeUnitSizeMap?.[selectedSize]
+          ? Number(sizeUnitSizeMap[selectedSize].unitSize) || 0
+          : Number(product?.unitSize) || 0;
+
+    if (type === "add" && newTotalQty > stockAvailable) {
+      toast.error(`Only ${stockAvailable} items available in stock!`);
+      return;
+    }
+
+    const buildCartPayload = (qty: number) => ({
+      productId,
+      name: product?.name ?? props?.item?.name,
       orderId: userId,
       price: priceToUse,
-      total: Number(cart?.data?.qty || 1) * priceToUse,
-      qty: cart?.data?.qty
-        ? type === "add"
-          ? Number(cart?.data?.qty) + 1
-          : Number(cart?.data?.qty) - 1
-        : 1,
-      unitSize: props?.item?.product?.unitSize,
-      photo: props?.item?.product?.photo
-        ? props?.item?.product?.photo
-        : props?.item?.photo,
-      // Critical: storeId is used for Shiprocket pickup pincode
+      total: qty * priceToUse,
+      qty,
+      unitSize: product?.unitSize,
+      photo: product?.photo ?? props?.item?.photo,
       storeId: storeIdToUse,
       size: selectedSize || "",
       weight: selectedWeight || "",
+      ...(deliveryLine === "oneday"
+        ? {
+            deliveryMode: "oneday",
+            isOneDayDelivery: true,
+            ...(isOneDayTrialOnlyProduct(product) ? { isOneDayTrial: true } : {}),
+          }
+        : { deliveryMode: "standard", isOneDayDelivery: false }),
+    });
+
+    const syncRemainingCart = async () => {
+      const remaining = getProductDeliveryTotalQty(productId);
+      if (remaining < 1) {
+        if (cart?.data) {
+          await updateCart(buildCartPayload(0));
+        }
+        removeCartDeliverySplit(productId);
+      } else if (cart?.data) {
+        const nextSplit = getProductDeliverySplit(productId);
+        const remQty = nextSplit.oneday.qty + nextSplit.standard.qty;
+        const remMode = nextSplit.oneday.qty > 0 ? "oneday" : "standard";
+        const remPrice =
+          remMode === "standard"
+            ? nextSplit.standard.price || standardPrice
+            : nextSplit.oneday.price || priceToUse;
+        await updateCart({
+          ...buildCartPayload(remQty),
+          price: remPrice,
+          total: remQty * remPrice,
+          ...(remMode === "oneday"
+            ? { deliveryMode: "oneday", isOneDayDelivery: true }
+            : { deliveryMode: "standard", isOneDayDelivery: false }),
+        });
+      }
+      cartRefetch();
     };
-    if (cart?.data) {
-      try {
-        const result = await updateCart(tempCartValue);
+
+    try {
+      if (newLineQty < 1) {
+        adjustCartDeliveryQty(productId, deliveryLine, -currentLineQty, priceToUse);
+        await syncRemainingCart();
+        return;
+      }
+
+      adjustCartDeliveryQty(productId, deliveryLine, delta, priceToUse);
+
+      if (cart?.data) {
+        const result = await updateCart(buildCartPayload(newTotalQty));
         if (result?.data?.success) {
           cartRefetch();
         }
-      } catch (error) {
-        MySwal.fire({
-          title: <p>Please login and continue the shoping</p>,
-        });
-      }
-    } else {
-      try {
-        const result = await addCart(tempCartValue);
+      } else {
+        const result = await addCart(buildCartPayload(1));
         if (result?.data?.success) {
           cartRefetch();
-        } else {
-          throw error;
         }
-      } catch (error) {
-        MySwal.fire({
-          title: <p>Please login and continue the shoping</p>,
-        });
       }
+    } catch (error: any) {
+      MySwal.fire({
+        title: (
+          <p>
+            {error?.data?.message ||
+              error?.data?.error ||
+              "Could not update cart"}
+          </p>
+        ),
+      });
     }
   };
 
@@ -342,19 +711,59 @@ export const ProductDetail = (props: ProductDetailProps) => {
     },
   ];
 
-  const handleAddOrder = async () => {
-    if (cart?.data?.qty || Number(props?.item?.product?.isBooking)) {
-      dispatch(onUpdateCartModal({
+  const handlePlaceOrder = (deliveryType: "oneday" | "standard" = orderDeliveryType) => {
+    if (!userId) {
+      toast.error("Please login to place order!");
+      return;
+    }
+
+    if (Number(props?.item?.product?.isBooking)) {
+      dispatch(
+        onUpdateCartModal({
+          isOpen: true,
+          item: props?.item,
+          qty: cart?.data?.qty,
+          type: "Service",
+        })
+      );
+      return;
+    }
+
+    const split = getProductDeliverySplit(productIdForFeedback);
+    const lineQty =
+      deliveryType === "oneday" ? split.oneday.qty : split.standard.qty;
+
+    if (lineQty < 1) {
+      toast.error(
+        `Add quantity for ${deliveryType === "oneday" ? "one-day" : "standard"} delivery first`
+      );
+      selectDeliveryType(deliveryType);
+      return;
+    }
+
+    if (deliveryType === "oneday") {
+      if (!oneDayCustomerLat || !oneDayCustomerLng) {
+        toast.error("Set your location using GPS or paste a Google Maps link");
+        return;
+      }
+      if (oneDayQuote && oneDayQuote.serviceable === false) {
+        toast.error(oneDayQuote.reason || oneDayQuote.message || "Outside one-day delivery radius");
+        return;
+      }
+    }
+
+    dispatch(
+      onUpdateCartModal({
         isOpen: true,
         item: props?.item,
-        qty: cart?.data?.qty,
-        type: Number(props?.item?.product?.isBooking) ? "Service" : "Product",
-      }))
-    } else {
-      MySwal.fire({
-        title: <p>Please select quantity</p>,
-      });
-    }
+        qty: lineQty,
+        type: "Product",
+      })
+    );
+  };
+
+  const handleAddOrder = async () => {
+    handlePlaceOrder(orderDeliveryType);
   };
 
   const handleSubmitFeedback = async () => {
@@ -440,6 +849,16 @@ export const ProductDetail = (props: ProductDetailProps) => {
                   <div className="">
                     <Card className="p-4 bg-default/40 mm:w-full ml:w-full">
                       <CardBody className="overflow-visible p-0 relative">
+                        {showOneDayOption && (
+                          <Chip
+                            size="sm"
+                            color="warning"
+                            variant="flat"
+                            className="absolute top-2 left-2 z-10 font-semibold"
+                          >
+                            1-Day Available
+                          </Chip>
+                        )}
                         <Image
                           alt="Card background"
                           src={`${props?.item?.product?.photo ?? props?.item?.photo}`}
@@ -528,6 +947,69 @@ export const ProductDetail = (props: ProductDetailProps) => {
                           Stocks
                         </div>
                       </div>
+                      {showOneDayOption && (
+                        <div className="mt-3 p-3 rounded-xl border-2 border-primary/30 bg-primary/5 shadow-sm">
+                          <p className="text-sm font-semibold text-gray-800 mb-2">
+                            {isTrialOnlyProduct ? "Trial delivery" : "Delivery type"}
+                          </p>
+                          {isTrialOnlyProduct ? (
+                            <p className="text-xs font-medium text-amber-800 px-1">
+                              Trial only · ₹{resolveOneDayTrialPrice(product)} trial fee + delivery charge
+                            </p>
+                          ) : (
+                          <>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => selectDeliveryType("oneday")}
+                              className={`flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border-2 text-sm font-semibold transition-all ${
+                                orderDeliveryType === "oneday"
+                                  ? "border-amber-500 bg-amber-100 text-amber-900 shadow-md ring-2 ring-amber-300/50"
+                                  : "border-gray-200 bg-white text-gray-600 hover:border-amber-300 hover:bg-amber-50"
+                              }`}
+                            >
+                              <span
+                                className={`w-3 h-3 rounded-full border-2 flex-shrink-0 ${
+                                  orderDeliveryType === "oneday"
+                                    ? "border-amber-600 bg-amber-600"
+                                    : "border-gray-300 bg-white"
+                                }`}
+                              />
+                              One-Day
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => selectDeliveryType("standard")}
+                              className={`flex-1 flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border-2 text-sm font-semibold transition-all ${
+                                orderDeliveryType === "standard"
+                                  ? "border-primary bg-primary/15 text-primary shadow-md ring-2 ring-primary/30"
+                                  : "border-gray-200 bg-white text-gray-600 hover:border-primary/40 hover:bg-primary/5"
+                              }`}
+                            >
+                              <span
+                                className={`w-3 h-3 rounded-full border-2 flex-shrink-0 ${
+                                  orderDeliveryType === "standard"
+                                    ? "border-primary bg-primary"
+                                    : "border-gray-300 bg-white"
+                                }`}
+                              />
+                              Standard
+                            </button>
+                          </div>
+                          {orderDeliveryType === "oneday" && resolveOneDayPrice() != null && (
+                            <p className="text-xs font-medium text-amber-800 mt-2 px-1">
+                              One-day price · Cash on delivery only
+                            </p>
+                          )}
+                          {orderDeliveryType === "standard" && (
+                            <p className="text-xs font-medium text-primary mt-2 px-1">
+                              Standard delivery · saved address at checkout
+                            </p>
+                          )}
+                          </>
+                          )}
+                        </div>
+                      )}
                       {/* Size Selection - Box Style */}
                       {sizeUnitSizeMap && Object.keys(sizeUnitSizeMap).length > 0 && (
                         <div className="mt-3">
@@ -548,7 +1030,7 @@ export const ProductDetail = (props: ProductDetailProps) => {
                                   key={size}
                                   onClick={() => {
                                     setSelectedSize(size);
-                                    // Update price, discount, and stock when size is selected
+                                    if (orderDeliveryType === "oneday") return;
                                     const sizePrice = Number(sizeData.total) || Number(sizeData.grandTotal) || Number(sizeData.price) || 0;
                                     const sizeOriginalPrice = Number(sizeData.price) || 0;
                                     const sizeDiscount = Number(sizeData.discount) || Number(sizeData.discount) || 0;
@@ -592,7 +1074,7 @@ export const ProductDetail = (props: ProductDetailProps) => {
                                   -
                                 </Button>
                                 <p className="bg-gray-100 text-sm font-semibold p-0 m-0">
-                                  {cart?.data?.qty ? cart?.data?.qty : 0}
+                                  {lineCartQty}
                                 </p>
                                 <Button
                                   className="bg-gray-100 p-0 m-0 text-base font-semibold xm:h-unit-8 xm:px-4 lg:px-3"
@@ -676,7 +1158,7 @@ export const ProductDetail = (props: ProductDetailProps) => {
                         <div className="col-span-4 ms-4 flex flex-col justify-between h-full">
                           <div className="flex items-center justify-end ">
                             <div className="flex gap-5 items-center">
-                              <Link to={storeDetails?.location} target="_blank">
+                              <Link to={storeRow?.location} target="_blank">
                                 <Button
                                   size="sm"
                                   isIconOnly
@@ -700,7 +1182,7 @@ export const ProductDetail = (props: ProductDetailProps) => {
                           </div>
                           <div className="flex items-center justify-end mb-1.5">
                             <div className="flex gap-5 items-center">
-                              <Link to={storeDetails?.website} target="_blank">
+                              <Link to={storeRow?.website} target="_blank">
                                 <Button
                                   size="sm"
                                   isIconOnly
@@ -816,18 +1298,217 @@ export const ProductDetail = (props: ProductDetailProps) => {
                       aria-label="Options"
                       color="default"
                       variant="solid"
-                    // className="flex-col"
+                      selectedKey={orderTabKey}
+                      onSelectionChange={(key) => {
+                        const tabKey = String(key);
+                        setOrderTabKey(tabKey);
+                        if (tabKey === "oneDayOrder") selectDeliveryType("oneday");
+                        else if (tabKey === "standardOrder") selectDeliveryType("standard");
+                      }}
                     >
 
-                      {Number(props?.item?.product?.isEnableEcommerce) && <Tab
-                        key="normalOrder"
-                        title={
-                          <div className="flex items-center space-x-2">
-                            {/* <GalleryIcon /> */}
-                            <span>Normal Order</span>
-                          </div>
-                        }
-                      >
+                      {Number(props?.item?.product?.isEnableEcommerce) && showOneDayOption && (
+                        <Tab
+                          key="oneDayOrder"
+                          title={
+                            <div className="flex items-center space-x-2">
+                              <span>One-Day Order</span>
+                            </div>
+                          }
+                        >
+                          <Card className="min-h-[170px]">
+                            <CardBody>
+                              <h2 className="font-bold my-2">
+                                {isTrialOnlyProduct ? "Trial delivery" : "One-day delivery"}
+                              </h2>
+                              <p className="text-sm text-gray-600 mb-3">
+                                {isTrialOnlyProduct
+                                  ? "Order a trial unit. Pay trial fee (if set) plus delivery charge."
+                                  : "Delivered today. Pay online advance at checkout."}
+                              </p>
+                              <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-3 mb-3 space-y-2">
+                                <div className="flex items-start gap-2">
+                                  <Button
+                                    size="sm"
+                                    color="success"
+                                    variant="flat"
+                                    isIconOnly
+                                    isLoading={isFetchingOneDayLocation}
+                                    onClick={captureCurrentLocation}
+                                  >
+                                    <IconLocation fill="#16a34a" />
+                                  </Button>
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-sm font-semibold text-emerald-900">
+                                      Current location
+                                    </p>
+                                    {hasOneDayLocation ? (
+                                      <p className="text-xs font-mono text-emerald-800 truncate">
+                                        {Number(oneDayCustomerLat).toFixed(5)},{" "}
+                                        {Number(oneDayCustomerLng).toFixed(5)}
+                                      </p>
+                                    ) : (
+                                      <p className="text-xs text-emerald-700">
+                                        Use GPS or paste a Google Maps link below
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="border-t border-emerald-200 pt-2">
+                                  <p className="text-sm font-semibold text-emerald-900 mb-1">
+                                    Google Maps location
+                                  </p>
+                                  <p className="text-xs text-emerald-700 mb-2">
+                                    Paste a Google Maps link or coordinates (lat, lng)
+                                  </p>
+                                  <div className="flex gap-2 items-start">
+                                    <textarea
+                                      rows={2}
+                                      placeholder="Paste full Google Maps URL or lat, lng (e.g. 13.08, 80.21)"
+                                      value={oneDayLocationInput}
+                                      onChange={(e) => setOneDayLocationInput(e.target.value)}
+                                      onPaste={handleOneDayLocationPaste}
+                                      onKeyDown={(e) => {
+                                        e.stopPropagation();
+                                        if (e.key === "Enter" && !e.shiftKey) {
+                                          e.preventDefault();
+                                          applyOneDayLocationFromInput();
+                                        }
+                                      }}
+                                      className="flex-1 min-w-0 rounded-lg border border-emerald-200 bg-white px-2 py-1.5 text-xs text-emerald-950 placeholder:text-emerald-600/70 focus:outline-none focus:ring-2 focus:ring-emerald-300 resize-y"
+                                    />
+                                    <Button
+                                      size="sm"
+                                      color="success"
+                                      variant="flat"
+                                      className="shrink-0"
+                                      onPress={() => applyOneDayLocationFromInput()}
+                                    >
+                                      Apply
+                                    </Button>
+                                  </div>
+                                </div>
+                                <div className="border-t border-emerald-200 pt-2">
+                                  <p className="text-sm font-semibold text-emerald-900">
+                                    Shop location
+                                    {storeRow?.storename
+                                      ? ` · ${storeRow.storename}`
+                                      : ""}
+                                  </p>
+                                  {hasStoreGps ? (
+                                    <>
+                                      <p className="text-xs font-mono text-emerald-800 truncate">
+                                        {storeLat.toFixed(5)}, {storeLng.toFixed(5)}
+                                      </p>
+                                      {storeMapsUrl && (
+                                        <a
+                                          href={storeMapsUrl}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="text-xs text-emerald-700 underline"
+                                        >
+                                          Open in Google Maps
+                                        </a>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <p className="text-xs text-amber-700">
+                                      Add a Google Maps link in store details or GPS in one-day settings
+                                    </p>
+                                  )}
+                                </div>
+                                {oneDayDistanceKm != null && (
+                                  <div className="border-t border-emerald-200 pt-2">
+                                    <p className="text-sm font-semibold text-emerald-900">
+                                      Distance to shop
+                                    </p>
+                                    <p className="text-sm font-bold text-emerald-800">
+                                      {oneDayDistanceKm.toFixed(2)} km
+                                      {maxOneDayRadiusKm != null && (
+                                        <span className="font-normal text-emerald-700">
+                                          {" "}
+                                          · max {maxOneDayRadiusKm} km
+                                        </span>
+                                      )}
+                                    </p>
+                                  </div>
+                                )}
+                              </div>
+                              {isQuotingOneDay && (
+                                <p className="text-sm text-gray-500 mb-2">Checking delivery...</p>
+                              )}
+                              {oneDayQuote && (
+                                <div
+                                  className={`text-sm mb-3 p-2 rounded ${
+                                    oneDayQuote.serviceable === false
+                                      ? "bg-red-50 text-red-700"
+                                      : "bg-green-50 text-green-700"
+                                  }`}
+                                >
+                                  {oneDayQuote.serviceable === false ? (
+                                    <>
+                                      {oneDayQuote.reason ||
+                                        oneDayQuote.message ||
+                                        "Outside delivery radius"}
+                                      {oneDayDistanceKm != null &&
+                                      maxOneDayRadiusKm != null &&
+                                      /radius|km away/i.test(
+                                        String(oneDayQuote.reason || oneDayQuote.message || "")
+                                      )
+                                        ? ` · You are ${oneDayDistanceKm.toFixed(2)} km away (max ${maxOneDayRadiusKm} km)`
+                                        : ""}
+                                    </>
+                                  ) : (
+                                    <>
+                                      Delivery charge: Rs{" "}
+                                      {Number(
+                                        oneDayQuote.deliveryCharge ??
+                                          oneDayQuote.deliveryFee ??
+                                          0
+                                      ).toFixed(0)}
+                                      {oneDayDistanceKm != null
+                                        ? ` · ${oneDayDistanceKm.toFixed(2)} km from shop`
+                                        : ""}
+                                      {" · "}
+                                      Cash on delivery only
+                                    </>
+                                  )}
+                                </div>
+                              )}
+                              {deliverySplit.oneday.qty > 0 && (
+                                <p className="text-xs text-gray-500 mb-2">
+                                  One-day qty in cart: {deliverySplit.oneday.qty}
+                                </p>
+                              )}
+                              <div className="flex justify-end mt-2">
+                                <Button
+                                  variant="ghost"
+                                  color={deliverySplit.oneday.qty < 1 ? "default" : "success"}
+                                  disabled={deliverySplit.oneday.qty < 1}
+                                  className={
+                                    deliverySplit.oneday.qty < 1
+                                      ? "cursor-not-allowed mr-3"
+                                      : "mr-3"
+                                  }
+                                  onClick={() => handlePlaceOrder("oneday")}
+                                >
+                                  Place One-Day Order
+                                </Button>
+                              </div>
+                            </CardBody>
+                          </Card>
+                        </Tab>
+                      )}
+
+                      {Number(props?.item?.product?.isEnableEcommerce) && !isTrialOnlyProduct && (
+                        <Tab
+                          key="standardOrder"
+                          title={
+                            <div className="flex items-center space-x-2">
+                              <span>Standard Order</span>
+                            </div>
+                          }
+                        >
                         <Card className="min-h-[170px]">
                           <CardBody>
                             <h2 className="font-bold my-2">Give delivery details</h2>
@@ -836,7 +1517,7 @@ export const ProductDetail = (props: ProductDetailProps) => {
                                 base: "max-w-[100%]",
                                 input: "resize-y min-h-[120px]",
                               }}
-                              placeholder="Enter your details"
+                              placeholder="Enter your delivery address and details"
                               onChange={(e) => setCustomization(e.target.value)}
                               errorMessage={
                                 !customization
@@ -844,25 +1525,24 @@ export const ProductDetail = (props: ProductDetailProps) => {
                                   : null
                               }
                             />
+                            {deliverySplit.standard.qty > 0 && (
+                              <p className="text-xs text-gray-500 mt-2">
+                                Standard qty in cart: {deliverySplit.standard.qty}
+                              </p>
+                            )}
                             <div className="flex justify-end mt-2">
                               <Button
                                 variant="ghost"
-                                color={!cart?.data?.qty ? "default" : "success"}
-                                disabled={!cart?.data?.qty}
-                                className={!cart?.data?.qty ? "cursor-not-allowed mr-3" : "mr-3"}
-                                onClick={() => {
-                                  if (userId) {
-                                    handleAddOrder()
-                                  } else {
-                                    toast.error("Please login to place order!");
-                                  }
-                                }}
-                              >Place Order</Button>
+                                color={deliverySplit.standard.qty < 1 ? "default" : "success"}
+                                disabled={deliverySplit.standard.qty < 1}
+                                className={deliverySplit.standard.qty < 1 ? "cursor-not-allowed mr-3" : "mr-3"}
+                                onClick={() => handlePlaceOrder("standard")}
+                              >Place Standard Order</Button>
                             </div>
                           </CardBody>
                         </Card>
                       </Tab>
-                      }
+                      )}
 
                       {Number(props?.item?.product?.isEnableCustomize) && <Tab
                         key="Customize"

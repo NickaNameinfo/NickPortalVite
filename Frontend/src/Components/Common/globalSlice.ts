@@ -1,4 +1,7 @@
 import { createSlice } from "@reduxjs/toolkit";
+import { readShoppingDeliveryMode, writeShoppingDeliveryMode } from "../../utils/shoppingMode.mjs";
+
+export type ShoppingDeliveryMode = "standard" | "oneday";
 
 export interface GlobalConfigState {
   isOpenRegister?: boolean;
@@ -22,6 +25,7 @@ export interface GlobalConfigState {
   }; 
   isOpenOrderModal: any;
   isSideBarExpand:boolean;
+  shoppingDeliveryMode: ShoppingDeliveryMode;
 }
 
 const initialState: GlobalConfigState = {
@@ -46,7 +50,8 @@ const initialState: GlobalConfigState = {
     type: "Product",
   },
   isOpenOrderModal: false,
-  isSideBarExpand : false
+  isSideBarExpand : false,
+  shoppingDeliveryMode: readShoppingDeliveryMode(),
 };
 
 const globalConfigSlice = createSlice({
@@ -98,6 +103,12 @@ const globalConfigSlice = createSlice({
     onUpdateSidebarExpand: (state, action) => {
       state.isSideBarExpand = action?.payload;
     },
+    setShoppingDeliveryMode: (state, action) => {
+      const mode: ShoppingDeliveryMode =
+        action.payload === "oneday" ? "oneday" : "standard";
+      state.shoppingDeliveryMode = mode;
+      writeShoppingDeliveryMode(mode);
+    },
     onResetModals: (state) => {
       state.isProductDetailsModalOpen = {
         isOpen: false,
@@ -130,7 +141,8 @@ export const {
   onUpdateCartModal,
   onUpdateOrderModal,
   onResetModals,
-  onUpdateSidebarExpand
+  onUpdateSidebarExpand,
+  setShoppingDeliveryMode,
 } = globalConfigSlice.actions;
 export default globalConfigSlice.reducer;
  

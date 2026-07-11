@@ -1,4 +1,4 @@
-import { useGetProductsQuery } from "./Service.mjs";
+import { useGetProductsQuery, useUpdateProductMutation } from "./Service.mjs";
 import {
   Button,
   Chip,
@@ -8,40 +8,195 @@ import {
   DropdownTrigger,
   Image,
   Input,
-  User,
 } from "@nextui-org/react";
 import React from "react";
 import { TableList } from "../../Components/Table/TableList";
 import { getCookie } from "../../JsFiles/CommonFunction.mjs";
 import { useGetVendorsProductByIdQuery } from "../VendorProducts/Service.mjs";
-import { useGetStoresProductByIDQuery, useGetStoresByIDQuery } from "../Store/Service.mjs";
-import { infoData } from "../../configData";
+import { useGetStoresProductByIDQuery } from "../Store/Service.mjs";
 import { useNavigate } from "react-router-dom";
-import JsBarcode from "jsbarcode";
-import "jspdf-autotable";
+import { ChevronDownIcon } from "../../Components/Icons";
+
+function resolveProductRow(item: any) {
+  const product = item?.product ?? item;
+  const productId = product?.id ?? item?.productId ?? item?.id;
+  const stock = Number(item?.unitSize ?? product?.unitSize ?? 0);
+  return {
+    ...item,
+    product,
+    productId,
+    productSku: product?.productSku ?? item?.productSku ?? "",
+    unitSize: Number.isFinite(stock) ? stock : 0,
+  };
+}
+
+function ProductSkuEditor({
+  productId,
+  initialSku,
+  onSaved,
+}: {
+  productId: number;
+  initialSku: string;
+  onSaved: () => void;
+}) {
+  const fallbackSku = initialSku?.trim() || `SKU-${productId}`;
+  const [editing, setEditing] = React.useState(!initialSku?.trim());
+  const [value, setValue] = React.useState(fallbackSku);
+  const [updateProduct, { isLoading }] = useUpdateProductMutation();
+  const inputRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    const next = initialSku?.trim() || `SKU-${productId}`;
+    setValue(next);
+    setEditing(!initialSku?.trim());
+  }, [initialSku, productId]);
+
+  React.useEffect(() => {
+    if (editing) {
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+    }
+  }, [editing, productId]);
+
+  const stopTableCapture = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
+  const save = async () => {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      alert("Product code is required");
+      return;
+    }
+    try {
+      const result = await updateProduct({
+        id: productId,
+        productSku: trimmed,
+      }).unwrap();
+      if (!result?.success) {
+        alert(result?.message || result?.msg || "Could not save product code");
+        return;
+      }
+      setEditing(false);
+      onSaved();
+    } catch (err: any) {
+      alert(err?.data?.message || err?.data?.msg || "Could not save product code");
+    }
+  };
+
+  if (!editing) {
+    return (
+      <button
+        type="button"
+        className="text-sm font-mono text-primary hover:underline text-left"
+        onClick={(e) => {
+          e.stopPropagation();
+          setEditing(true);
+        }}
+        title="Click to edit product code"
+      >
+        {initialSku?.trim() || `SKU-${productId}`}
+      </button>
+    );
+  }
+
+  return (
+    <div
+      className="flex gap-1 items-center min-w-[160px]"
+      onClick={stopTableCapture}
+      onKeyDown={stopTableCapture}
+      onKeyUp={stopTableCapture}
+      onPointerDown={stopTableCapture}
+      onMouseDown={stopTableCapture}
+    >
+      <Input
+        ref={inputRef}
+        size="sm"
+        value={value}
+        placeholder="Product code"
+        onValueChange={setValue}
+        onClick={stopTableCapture}
+        onKeyDown={(e) => {
+          stopTableCapture(e);
+          if (e.key === "Enter") {
+            e.preventDefault();
+            save();
+          }
+        }}
+        onKeyUp={stopTableCapture}
+        className="max-w-[140px]"
+        aria-label="Product code"
+      />
+      <Button
+        size="sm"
+        color="primary"
+        variant="flat"
+        isLoading={isLoading}
+        onPress={save}
+        onClick={stopTableCapture}
+      >
+        Save
+      </Button>
+    </div>
+  );
+}
+
+const STOCK_FILTER_OPTIONS = [
+  { name: "All stock", id: "all" },
+  { name: "In stock", id: "in_stock" },
+  { name: "Out of stock", id: "out_of_stock" },
+  { name: "Low stock (≤5)", id: "low_stock" },
+];
+
+const PRODUCT_CODE_FILTER_OPTIONS = [
+  { name: "All codes", id: "all" },
+  { name: "Has product code", id: "has_code" },
+  { name: "Missing product code", id: "missing_code" },
+];
+
+function resolveDisplayProductCode(row: { productSku?: string; productId?: number | string }) {
+  const sku = String(row.productSku ?? "").trim();
+  if (sku) return sku;
+  if (row.productId != null) return `SKU-${row.productId}`;
+  return "";
+}
+
 const ProductsList = () => {
   const vendorId = getCookie("vendorId");
   const storeId = getCookie("storeId");
-  const { data, error, refetch } = useGetProductsQuery(undefined, { skip: !!vendorId || !!storeId, refetchOnMountOrArgChange: true });
+  const { data, refetch } = useGetProductsQuery(undefined, {
+    skip: !!vendorId || !!storeId,
+    refetchOnMountOrArgChange: true,
+  });
 
-  const { data: storeData, error: storeError, refetch: storeRefetch } = useGetStoresByIDQuery(
-    Number(storeId), { skip: !storeId , refetchOnMountOrArgChange: true}
+  const navigate = useNavigate();
+  const [selectedKeys, setSelectedKeys] = React.useState<any>(new Set([]));
+  const [stockFilter, setStockFilter] = React.useState<any>(new Set(["all"]));
+  const [productCodeFilter, setProductCodeFilter] = React.useState("");
+  const [productCodeTypeFilter, setProductCodeTypeFilter] = React.useState<any>(
+    new Set(["all"])
   );
 
-  const nativegate = useNavigate();
-  const [selectedKeys, setSelectedKeys] = React.useState<any>(new Set([]));
-  
   const {
     data: vendorProducts,
-    error: vendorError,
     refetch: vendorRefetch,
-  } = useGetVendorsProductByIdQuery(Number(vendorId), { skip: !vendorId, refetchOnMountOrArgChange: true });
+  } = useGetVendorsProductByIdQuery(Number(vendorId), {
+    skip: !vendorId,
+    refetchOnMountOrArgChange: true,
+  });
   const {
     data: storeProducts,
-    error: storeProductsError,
     refetch: storeProductsRefetch,
-  } = useGetStoresProductByIDQuery(Number(storeId), { skip:!storeId, refetchOnMountOrArgChange: true });
+  } = useGetStoresProductByIDQuery(Number(storeId), {
+    skip: !storeId,
+    refetchOnMountOrArgChange: true,
+  });
   const currentRole = getCookie("role");
+
+  const refreshLists = React.useCallback(() => {
+    refetch();
+    vendorRefetch();
+    storeProductsRefetch();
+  }, [refetch, vendorRefetch, storeProductsRefetch]);
 
   const defaultCloumns = [
     "id",
@@ -50,7 +205,7 @@ const ProductsList = () => {
     "total",
     "sortDesc",
     "photo",
-    "barcode",
+    "productSku",
     "status",
     "createdType",
   ];
@@ -59,7 +214,7 @@ const ProductsList = () => {
     "unitSize",
     "product",
     "photo",
-    "barcode",
+    "productSku",
     "actions",
     "status",
   ];
@@ -67,8 +222,8 @@ const ProductsList = () => {
     { name: "Price", id: "total", sortable: true },
     { name: "Unit Size", id: "unitSize", sortable: true },
     { name: "Products", id: "product", sortable: true },
-    { name: "Image", id: "photo", sortable: true },
-    { name: "Barcode", id: "barcode", sortable: false },
+    { name: "Image", id: "photo", sortable: false },
+    { name: "Product Code", id: "productSku", sortable: true },
     { name: "Status", id: "status", sortable: false },
     { name: "Action", id: "actions", sortable: false },
   ];
@@ -78,386 +233,289 @@ const ProductsList = () => {
     { name: "total", id: "total", sortable: true },
     { name: "sortDesc", id: "sortDesc", sortable: true },
     { name: "image", id: "photo", sortable: true },
-    { name: "Barcode", id: "barcode", sortable: false },
+    { name: "Product Code", id: "productSku", sortable: true },
     { name: "Status", id: "status" },
     { name: "Created", id: "createdType" },
     ...(currentRole !== "1" ? [{ name: "Actions", id: "actions" }] : []),
   ];
 
-  // React.useEffect(() => {
-  //   if (storeId || vendorId) {
-  //     refetch();
-  //     vendorRefetch();
-  //     stroeRefetch();
-  //   }
-  // }, [vendorId, storeId]);
+  const rawTableItems = React.useMemo(() => {
+    if (currentRole === "0") return data?.data || [];
+    if (currentRole === "2") return vendorProducts?.data || [];
+    return storeProducts?.data || [];
+  }, [currentRole, data, vendorProducts, storeProducts]);
 
-  // Barcode component
-  const BarcodeDisplay = React.memo(({ productId }: { productId: string | number }) => {
-    const canvasRef = React.useRef<HTMLCanvasElement>(null);
-    const productIdStr = String(productId);
+  const normalizedItems = React.useMemo(
+    () => rawTableItems.map(resolveProductRow),
+    [rawTableItems]
+  );
 
-    React.useEffect(() => {
-      if (canvasRef.current) {
-        try {
-          // Clear canvas first
-          const ctx = canvasRef.current.getContext('2d');
-          if (ctx) {
-            ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
-          }
-          
-          JsBarcode(canvasRef.current, productIdStr, {
-            format: "CODE128",
-            width: 3, // Increased for better mobile scanning
-            height: 80, // Increased for better visibility
-            displayValue: true,
-            fontSize: 16, // Increased font size
-            margin: 10, // Quiet zones for better scanning
-            background: "#ffffff",
-            lineColor: "#000000",
-            textAlign: "center",
-            textPosition: "bottom",
-            textMargin: 5,
-          });
-        } catch (error) {
-          console.error("Error generating barcode:", error);
-        }
-      }
-    }, [productIdStr]);
+  const tableItems = React.useMemo(() => {
+    let items = normalizedItems;
 
-    return (
-      <div className="flex justify-center bg-white p-2 rounded">
-        <canvas 
-          ref={canvasRef} 
-          className="max-w-full h-auto"
-          style={{ 
-            minWidth: '150px',
-            maxWidth: '100%',
-            imageRendering: 'crisp-edges'
-          }}
-        />
-      </div>
-    );
-  });
-
-  const renderCell = React.useCallback((data, columnKey) => {
-    switch (columnKey) {
-      case "product":
-        return <p>{data?.product?.name ? data?.product?.name :  data?.name}</p>;
-      case "barcode":
-        const productId = data?.product?.id || data?.id || data?.productId;
-        if (!productId) return <span>-</span>;
-        return <BarcodeDisplay productId={productId} />;
-      case "storename":
-        return (
-          <User
-            avatarProps={{ radius: "lg", src: data.avatar }}
-            description={data.email}
-            name={data?.[columnKey]}
-          >
-            {data.email}
-          </User>
-        );
-      case "actions":
-        return (
-          <div className="relative flex justify-end items-center gap-2">
-            <Dropdown>
-              <DropdownTrigger>
-                <Button size="sm" variant="flat">
-                  Action
-                </Button>
-              </DropdownTrigger>
-              <DropdownMenu>
-                <DropdownItem
-                  onClick={() => nativegate(`/AddProducts/${data.product?.id ? data.product?.id : data?.id}`)}
-                >
-                  View
-                </DropdownItem>
-                <DropdownItem
-                  onClick={() => nativegate(`/AddProducts/${data.product?.id ? data.product?.id : data?.id}`)}
-                >
-                  Edit
-                </DropdownItem>
-                {/* <DropdownItem>Delete</DropdownItem> */}
-              </DropdownMenu>
-            </Dropdown>
-          </div>
-        );
-      case "photo":
-        return (
-          <div className="relative flex justify-center items-center gap-2">
-            {
-              <Image
-                src={`${data?.product?.photo ? data?.product?.photo : data?.photo}`}
-                width={50}
-                height={50}
-              />
-            }
-          </div>
-        );
-      case "status":
-        return (
-          <Chip
-            className="capitalize"
-            color={
-              data?.product?.status === "1" || data?.status === "1"
-                ? "success"
-                : "danger"
-            }
-            size="lg"
-            variant="flat"
-          >
-            {data?.product?.status === "1" || data?.status === "1"
-              ? "Active"
-              : "In Active"}
-          </Chip>
-        );
-      default:
-        return data?.product?.[columnKey]
-          ? data?.product?.[columnKey]
-          : data?.[columnKey];
+    const codeTypeFilters = Array.from(productCodeTypeFilter);
+    if (!codeTypeFilters.includes("all") && codeTypeFilters.length > 0) {
+      items = items.filter((row) => {
+        const hasCode = Boolean(String(row.productSku ?? "").trim());
+        if (codeTypeFilters.includes("has_code") && hasCode) return true;
+        if (codeTypeFilters.includes("missing_code") && !hasCode) return true;
+        return false;
+      });
     }
-  }, []);
 
-  // Download PDF with product labels (like the image)
-  const handleDownloadPDF = React.useCallback(async () => {
-    try {
-      // Dynamic import for jspdf
-      const { default: jsPDF } = await import("jspdf");
-
-      const doc = new jsPDF();
-      const allProducts = currentRole === "0"
-        ? data?.["data"] || []
-        : currentRole === "2"
-          ? vendorProducts?.data || []
-          : storeProducts?.data || [];
-
-      let products = [];
-      
-      // Filter products based on selection
-      if (selectedKeys === "all") {
-        products = allProducts;
-      } else if (selectedKeys.size > 0) {
-        const selectedIds = Array.from(selectedKeys);
-        products = allProducts.filter((item: any) => {
-          // Try to match any possible ID field
-          const id = String(item?.product?.id || item?.id || item?.productId);
-          // Also check store product ID if available
-          const storeProductId = String(item.id);
-          return selectedIds.includes(id) || selectedIds.includes(storeProductId);
-        });
-      } else {
-        alert("Please select at least one product to download barcodes.");
-        return;
-      }
-
-      if (products.length === 0) {
-        alert("No products selected found.");
-        return;
-      }
-
-      // Label dimensions (in mm)
-      const labelWidth = 90; // mm
-      const labelHeight = 50; // mm
-      const pageWidth = 210; // A4 width in mm
-      const pageHeight = 297; // A4 height in mm
-      const margin = 10;
-      const labelsPerRow = 2;
-      const labelsPerColumn = 5;
-      const spacing = 5; // spacing between labels
-      
-      let labelIndex = 0;
-
-      for (let i = 0; i < products.length; i++) {
-        const item = products[i];
-        const product = item?.product || item;
-        const productId = product?.id || item?.id || item?.productId || "";
-        const productName = product?.name || item?.name || `Product ${i + 1}`;
-        const productPrice = product?.total || item?.total || product?.price || 0;
-        const productDiscount = item?.discount || product?.discount || 0;
-        const productMRP = product?.price || item?.price || 0;
-        const design = product?.slug || item?.slug || "";
-        const description = product?.sortDesc || item?.sortDesc || "";
-
-        // Calculate position for this label
-        const row = Math.floor(labelIndex / labelsPerRow) % labelsPerColumn;
-        const col = labelIndex % labelsPerRow;
-        
-        // Add new page if needed
-        if (labelIndex > 0 && labelIndex % (labelsPerRow * labelsPerColumn) === 0) {
-          doc.addPage();
-        }
-
-        const x = margin + (col * (labelWidth + spacing));
-        const y = margin + (row * (labelHeight + spacing));
-
-        // Draw label border
-        doc.setDrawColor(0, 0, 0);
-        doc.setLineWidth(0.3);
-        doc.rect(x, y, labelWidth, labelHeight);
-
-        // Generate barcode
-        const canvas = document.createElement("canvas");
-        let barcodeDataUrl = "";
-        try {
-          JsBarcode(canvas, String(productId), {
-            format: "CODE128",
-            width: 1.5,
-            height: 30,
-            displayValue: true,
-            fontSize: 8,
-            margin: 0,
-          });
-          barcodeDataUrl = canvas.toDataURL("image/png");
-        } catch (error) {
-          console.error("Error generating barcode:", error);
-        }
-
-        // Product information (left side)
-        doc.setFontSize(9);
-        doc.setFont("helvetica", "normal");
-        doc.setTextColor(0, 0, 0);
-        
-        // Item name
-        const itemName = `Item: ${productName}`;
-        const maxItemWidth = labelWidth - 50; // Leave space for barcode
-        let itemText = itemName;
-        if (doc.getTextWidth(itemText) > maxItemWidth) {
-          // Truncate if too long
-          while (doc.getTextWidth(itemText + "...") > maxItemWidth && itemText.length > 0) {
-            itemText = itemText.substring(0, itemText.length - 1);
-          }
-          itemText += "...";
-        }
-        doc.text(itemText, x + 2, y + 5);
-        
-        // Design/SKU
-        if (design) {
-          doc.setFontSize(8);
-          doc.text(`Design: ${design}`, x + 2, y + 10);
-        }
-        
-        // Description
-        if (description) {
-          doc.setFontSize(7);
-          const descText = description.length > 35 ? description.substring(0, 35) + "..." : description;
-          doc.text(`Desc: ${descText}`, x + 2, y + 15);
-        }
-
-        // Pricing information
-        doc.setFontSize(8);
-        const priceY = y + 22;
-        
-        if (productDiscount > 0 || productMRP > productPrice) {
-          // MRP (crossed out)
-          doc.setTextColor(150, 150, 150);
-          doc.setFont("helvetica", "normal");
-          const mrpText = `MRP: ${Math.round(productMRP).toLocaleString('en-IN')}/-`;
-          const mrpWidth = doc.getTextWidth(mrpText);
-          doc.text(mrpText, x + 2, priceY);
-          // Draw line through MRP
-          doc.setDrawColor(150, 150, 150);
-          doc.setLineWidth(0.3);
-          doc.line(x + 2, priceY - 1.5, x + 2 + mrpWidth, priceY - 1.5);
-        }
-
-        // Offer Price (bold)
-        doc.setTextColor(0, 0, 0);
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(8);
-        doc.text("Offer Price", x + 2, priceY + 6);
-        doc.setFontSize(10);
-        const offerPriceText = `₹${Math.round(productPrice).toLocaleString('en-IN')}/-`;
-        doc.text(offerPriceText, x + 2, priceY + 12);
-
-        // Barcode (right side)
-        if (barcodeDataUrl) {
-          const barcodeX = x + labelWidth - 45;
-          const barcodeY = y + 5;
-          doc.addImage(barcodeDataUrl, "PNG", barcodeX, barcodeY, 40, 20);
-          
-          // Product ID below barcode (spaced format)
-          doc.setFontSize(7);
-          doc.setFont("helvetica", "normal");
-          const idText = String(productId).split('').join(' ');
-          const idTextWidth = doc.getTextWidth(idText);
-          doc.text(idText, barcodeX + 20 - (idTextWidth / 2), barcodeY + 25);
-        }
-
-        // Store Name at bottom
-        const storeName = storeData?.data?.storename;
-        if (storeName) {
-          doc.setFontSize(8);
-          doc.setFont("helvetica", "bold");
-          // Center the store name at the bottom
-          const storeNameWidth = doc.getTextWidth(storeName);
-          // doc.text(storeName, x + (labelWidth - storeNameWidth) / 2, y + labelHeight - 3);
-          doc.text(storeName, x + 2, y + labelHeight - 3);
-        }
-
-        labelIndex++;
-      }
-
-      // Save PDF
-      doc.save(`product-labels-${new Date().toISOString().split("T")[0]}.pdf`);
-    } catch (error) {
-      console.error("Error generating PDF:", error);
-      alert("Error generating PDF. Please try again.");
+    const codeQuery = productCodeFilter.trim().toLowerCase();
+    if (codeQuery) {
+      items = items.filter((row) => {
+        const displayCode = resolveDisplayProductCode(row).toLowerCase();
+        const productId = String(row.productId ?? "");
+        return displayCode.includes(codeQuery) || productId.includes(codeQuery);
+      });
     }
-  }, [data, vendorProducts, storeProducts, currentRole, storeData, selectedKeys]);
+
+    const stockFilters = Array.from(stockFilter);
+    if (!stockFilters.includes("all") && stockFilters.length > 0) {
+      items = items.filter((row) => {
+        const stock = row.unitSize;
+        if (stockFilters.includes("in_stock") && stock > 0) return true;
+        if (stockFilters.includes("out_of_stock") && stock <= 0) return true;
+        if (stockFilters.includes("low_stock") && stock > 0 && stock <= 5) return true;
+        return false;
+      });
+    }
+
+    return items;
+  }, [normalizedItems, stockFilter, productCodeFilter, productCodeTypeFilter]);
+
+  const renderCell = React.useCallback(
+    (data: any, columnKey: string) => {
+      const row = resolveProductRow(data);
+      switch (columnKey) {
+        case "product":
+          return <p>{row.product?.name ?? row.name}</p>;
+        case "productSku":
+          if (!row.productId) return <span className="text-default-400">—</span>;
+          return (
+            <ProductSkuEditor
+              productId={Number(row.productId)}
+              initialSku={row.productSku}
+              onSaved={refreshLists}
+            />
+          );
+        case "unitSize":
+          return (
+            <Chip
+              size="sm"
+              variant="flat"
+              color={row.unitSize <= 0 ? "danger" : row.unitSize <= 5 ? "warning" : "success"}
+            >
+              {row.unitSize}
+            </Chip>
+          );
+        case "actions":
+          return (
+            <div className="relative flex justify-end items-center gap-2">
+              <Dropdown>
+                <DropdownTrigger>
+                  <Button size="sm" variant="flat">
+                    Action
+                  </Button>
+                </DropdownTrigger>
+                <DropdownMenu>
+                  <DropdownItem
+                    onClick={() => navigate(`/AddProducts/${row.productId}`)}
+                  >
+                    View
+                  </DropdownItem>
+                  <DropdownItem
+                    onClick={() => navigate(`/AddProducts/${row.productId}`)}
+                  >
+                    Edit
+                  </DropdownItem>
+                </DropdownMenu>
+              </Dropdown>
+            </div>
+          );
+        case "photo":
+          return (
+            <div className="relative flex justify-center items-center gap-2">
+              <Image src={row.product?.photo ?? row.photo} width={50} height={50} />
+            </div>
+          );
+        case "status":
+          return (
+            <Chip
+              className="capitalize"
+              color={row.product?.status === "1" || row.status === "1" ? "success" : "danger"}
+              size="lg"
+              variant="flat"
+            >
+              {row.product?.status === "1" || row.status === "1" ? "Active" : "In Active"}
+            </Chip>
+          );
+        default:
+          return row.product?.[columnKey] ?? row[columnKey];
+      }
+    },
+    [navigate, refreshLists]
+  );
+
+  const stockFilterLabel = React.useMemo(() => {
+    const selected = Array.from(stockFilter);
+    if (selected.includes("all") || selected.length === 0) return "Stock";
+    if (selected.length === 1) {
+      return STOCK_FILTER_OPTIONS.find((o) => o.id === selected[0])?.name ?? "Stock";
+    }
+    return `${selected.length} stock filters`;
+  }, [stockFilter]);
+
+  const productCodeFilterLabel = React.useMemo(() => {
+    const selected = Array.from(productCodeTypeFilter);
+    if (selected.includes("all") || selected.length === 0) return "Product code";
+    if (selected.length === 1) {
+      return (
+        PRODUCT_CODE_FILTER_OPTIONS.find((o) => o.id === selected[0])?.name ?? "Product code"
+      );
+    }
+    return `${selected.length} code filters`;
+  }, [productCodeTypeFilter]);
+
+  const hasActiveFilters =
+    productCodeFilter.trim().length > 0 ||
+    !Array.from(productCodeTypeFilter).includes("all") ||
+    !Array.from(stockFilter).includes("all");
+
+  const clearFilters = () => {
+    setProductCodeFilter("");
+    setProductCodeTypeFilter(new Set(["all"]));
+    setStockFilter(new Set(["all"]));
+  };
 
   return (
-    <div className="mx-2">
-      <div className="flex justify-between items-center gap-2 my-3">
-        <h2 className="text-2xl font-bold">Products</h2>
-        <div className="flex gap-2">
+    <div className="max-w-7xl mx-auto px-3 md:px-4 pb-8">
+      <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 my-4 pb-4 border-b border-default-200">
+        <div>
+          <p className="text-xs text-default-500 mb-0.5">Store / Products</p>
+          <h2 className="text-2xl font-bold text-foreground">Products</h2>
+          <p className="text-sm text-default-500 mt-0.5">
+            Manage catalog, codes, and stock availability
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
           <Button
-            color="secondary"
-            onClick={() => nativegate("/ScanBarcode")}
-            size="md"
+            color="default"
             variant="flat"
+            onPress={() => navigate("/ScanBarcode")}
+            size="md"
           >
-            Scan Barcode
+            Scan code
           </Button>
-          {/* <Button
-            color="success"
-            onClick={handleDownloadPDF}
-            size="md"
-            variant="flat"
-            isDisabled={selectedKeys !== "all" && selectedKeys.size === 0}
-          >
-            {selectedKeys === "all" || selectedKeys.size > 0 
-              ? `Download PDF (${selectedKeys === "all" ? "All" : selectedKeys.size})`
-              : "Select Products to Download"}
-          </Button> */}
           <Button
             color="primary"
-            onClick={() => nativegate("/AddProducts")}
+            onPress={() => navigate("/AddProducts")}
             size="md"
-            variant="flat"
           >
-            Add Products
+            Add product
           </Button>
         </div>
+      </header>
+
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 mb-3">
+        <Input
+          size="md"
+          className="max-w-sm"
+          label="Product code"
+          labelPlacement="outside"
+          placeholder="Search by code or product ID…"
+          value={productCodeFilter}
+          onValueChange={setProductCodeFilter}
+          isClearable
+          onClear={() => setProductCodeFilter("")}
+        />
+        <div className="flex flex-wrap gap-2 sm:justify-end">
+          {hasActiveFilters ? (
+            <Button size="md" variant="light" onPress={clearFilters}>
+              Clear filters
+            </Button>
+          ) : null}
+          <Dropdown>
+            <DropdownTrigger>
+              <Button
+                size="md"
+                variant="flat"
+                endContent={<ChevronDownIcon className="text-small" />}
+              >
+                {productCodeFilterLabel}
+              </Button>
+            </DropdownTrigger>
+            <DropdownMenu
+              disallowEmptySelection
+              aria-label="Product code filter"
+              closeOnSelect={false}
+              selectedKeys={productCodeTypeFilter}
+              selectionMode="multiple"
+              onSelectionChange={setProductCodeTypeFilter}
+            >
+              {PRODUCT_CODE_FILTER_OPTIONS.map((option) => (
+                <DropdownItem key={option.id}>{option.name}</DropdownItem>
+              ))}
+            </DropdownMenu>
+          </Dropdown>
+          <Dropdown>
+            <DropdownTrigger>
+              <Button
+                size="md"
+                variant="flat"
+                endContent={<ChevronDownIcon className="text-small" />}
+              >
+                {stockFilterLabel}
+              </Button>
+            </DropdownTrigger>
+            <DropdownMenu
+              disallowEmptySelection
+              aria-label="Stock filter"
+              closeOnSelect={false}
+              selectedKeys={stockFilter}
+              selectionMode="multiple"
+              onSelectionChange={setStockFilter}
+            >
+              {STOCK_FILTER_OPTIONS.map((option) => (
+                <DropdownItem key={option.id}>{option.name}</DropdownItem>
+              ))}
+            </DropdownMenu>
+          </Dropdown>
+        </div>
       </div>
-      {data || vendorProducts?.data || storeProducts?.data  ? (
+
+      {rawTableItems.length > 0 ? (
+        tableItems.length > 0 ? (
+        <div className="rounded-xl border border-default-200 bg-content1 shadow-sm p-2 md:p-3">
         <TableList
           defaultCloumns={currentRole !== "1" ? byuserProduct : defaultCloumns}
           renderCell={renderCell}
           columns={currentRole !== "1" ? byuserCloumn : columns}
-          tableItems={
-            currentRole === "0"
-              ? data?.["data"]
-              : currentRole === "2"
-                ? vendorProducts?.data
-                : storeProducts?.data
-          }
+          tableItems={tableItems}
           isStatusFilter={true}
           selectionMode="multiple"
           selectedKeys={selectedKeys}
           onSelectionChange={setSelectedKeys}
         />
-      ) : <p>No Products</p>}
+        </div>
+        ) : (
+        <div className="rounded-xl border border-dashed border-default-300 bg-content1 p-10 text-center">
+          <p className="text-default-500 mb-3">No products match your filters</p>
+          <Button color="primary" variant="flat" onPress={clearFilters}>
+            Clear filters
+          </Button>
+        </div>
+        )
+      ) : (
+        <div className="rounded-xl border border-dashed border-default-300 bg-content1 p-10 text-center">
+          <p className="text-default-500 mb-3">No products yet</p>
+          <Button color="primary" onPress={() => navigate("/AddProducts")}>
+            Add your first product
+          </Button>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,21 +1,43 @@
-import { IconHome } from "./Components/Icons";
+import React from "react";
+import {
+  NavCategoriesIcon,
+  NavCodIcon,
+  NavForMeIcon,
+  NavForYouIcon,
+  NavHospitalIcon,
+  NavHotelIcon,
+  NavNearbyIcon,
+  NavOnlinePayIcon,
+  NavOpenShopIcon,
+  NavPreBookingIcon,
+} from "./Components/SidebarNavIcons";
 
-export const _nav = [
+export type SidebarNavItem = {
+  menuType: "single";
+  name: string;
+  key: string | number;
+  link: string;
+  Icon: React.ComponentType<React.SVGProps<SVGSVGElement>>;
+  isSoon?: boolean;
+  info?: string;
+};
+
+export const sidebarSoonItems: SidebarNavItem[] = [
   {
     menuType: "single",
     name: "For Me",
     key: "For Me",
     link: "/",
-    icons: <IconHome />,
+    Icon: NavForMeIcon,
     isSoon: true,
-    info: "Baed on your activity",
+    info: "Based on your activity",
   },
   {
     menuType: "single",
     name: "Other For You",
     key: "Other For You",
     link: "/",
-    icons: <IconHome />,
+    Icon: NavForYouIcon,
     isSoon: true,
     info: "Not visited products",
   },
@@ -24,39 +46,19 @@ export const _nav = [
     name: "Within 5Km",
     key: "Within 5Km",
     link: "/",
-    icons: <IconHome />,
+    Icon: NavNearbyIcon,
     isSoon: true,
     info: "Products within 5Km",
   },
-  {
-    menuType: "multiple",
-    name: "Categories",
-    key: "Categories",
-    link: "/",
-    icons: <IconHome />,
-    menuItems: [
-      {
-        menuType: "single",
-        name: "Add",
-        key: "Add",
-        link: "/AddProducts",
-        icons: <IconHome />,
-      },
-      {
-        menuType: "single",
-        name: "List",
-        key: "List",
-        link: "/ProductsList",
-        icons: <IconHome />,
-      },
-    ],
-  },
+];
+
+export const sidebarFilterItems: SidebarNavItem[] = [
   {
     menuType: "single",
     name: "Pre Booking",
     key: 1,
     link: "/",
-    icons: <IconHome />,
+    Icon: NavPreBookingIcon,
     info: "Only pre book products and stores",
   },
   {
@@ -64,7 +66,7 @@ export const _nav = [
     name: "Online Payment",
     key: 2,
     link: "/",
-    icons: <IconHome />,
+    Icon: NavOnlinePayIcon,
     info: "Only online payment products and stores",
   },
   {
@@ -72,7 +74,7 @@ export const _nav = [
     name: "Cash on Delivery",
     key: 3,
     link: "/",
-    icons: <IconHome />,
+    Icon: NavCodIcon,
     info: "Only cash on delivery products and stores",
   },
   {
@@ -80,7 +82,7 @@ export const _nav = [
     name: "Open Shop",
     key: "Open Shop",
     link: "/",
-    icons: <IconHome />,
+    Icon: NavOpenShopIcon,
     info: "Only open shop products and stores",
   },
   {
@@ -88,7 +90,7 @@ export const _nav = [
     name: "Hospitals",
     key: "Hospitals",
     link: "/",
-    icons: <IconHome />,
+    Icon: NavHospitalIcon,
     info: "Only hospital products and stores",
   },
   {
@@ -96,7 +98,10 @@ export const _nav = [
     name: "Hotels",
     key: "Hotels",
     link: "/",
-    icons: <IconHome />,
+    Icon: NavHotelIcon,
     info: "Only hotel products and stores",
   },
 ];
+
+/** @deprecated use sidebarSoonItems + sidebarFilterItems */
+export const _nav = [...sidebarSoonItems, ...sidebarFilterItems];

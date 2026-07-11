@@ -96,7 +96,34 @@ const Product = () => {
         const total = Number(resp?.count ?? 0) || 0;
         setHasMore(batch.length > 0 && nextPage * limit < total);
       } else if (mode === "category") {
-        resp = await triggerCategory({ id: globalCategorySearch, page: nextPage, limit }).unwrap();
+        const categoryIds = String(globalCategorySearch || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        if (categoryIds.length <= 1) {
+          resp = await triggerCategory({
+            id: globalCategorySearch,
+            page: nextPage,
+            limit,
+          }).unwrap();
+        } else {
+          const responses = await Promise.all(
+            categoryIds.map((catId) =>
+              triggerCategory({ id: catId, page: nextPage, limit }).unwrap()
+            )
+          );
+          const productMap = new Map<string, any>();
+          for (const r of responses) {
+            (r?.data ?? []).forEach((product: any) => {
+              if (product?.id != null) productMap.set(String(product.id), product);
+            });
+          }
+          resp = {
+            data: Array.from(productMap.values()),
+            count: productMap.size,
+          };
+        }
         const batch = resp?.data ?? [];
         setItems((prev) => (nextPage === 1 ? batch : [...prev, ...batch]));
         const total = Number(resp?.count ?? 0) || 0;
@@ -122,13 +149,13 @@ const Product = () => {
 
   React.useEffect(() => {
     resetAndLoad();
-  }, [resetAndLoad, mode]);
+  }, [resetAndLoad, mode, globalCategorySearch, globalSearch, gloablSearchByPayment, onSearchOpenStore]);
 
   React.useEffect(() => {
     // load first page
     loadPage(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode]);
+  }, [mode, globalCategorySearch, globalSearch, gloablSearchByPayment, onSearchOpenStore]);
 
   React.useEffect(() => {
     if (!sentinelRef.current) return;

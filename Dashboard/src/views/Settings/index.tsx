@@ -63,6 +63,8 @@ const MENU_ITEMS = [
   { key: "Inventory", name: "Inventory" },
   { key: "Billing", name: "Billing" },
   { key: "Settings", name: "Settings" },
+  { key: "OneDayDelivery", name: "One-Day Delivery" },
+  { key: "RentalStore", name: "Rental Store" },
 ];
 
 const Settings = () => {

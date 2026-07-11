@@ -11,20 +11,85 @@ import {
   IconStar,
   Iconwhatsup,
 } from "../Icons";
-import { Button, Image } from "@nextui-org/react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Button, Chip, Image, Tooltip } from "@nextui-org/react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { infoData } from "../../configData";
 import {
   useGetStoresByIdQuery,
   useGetStoresProductByIDQuery,
   useGetStoresQuery,
+  useGetOneDaySettingsQuery,
+  useGetRentalSettingsQuery,
 } from "../../views/pages/Store/Service.mjs";
 import { toast } from "react-toastify";
 import { useAppSelector } from "../Common/hooks";
+import {
+  haversineKm,
+  resolveStoreCoordinates,
+} from "../../utils/oneDayQuote.mjs";
+
+function isOneDayDeliveryEnabled(value: unknown) {
+  return value === true || value === 1 || value === "1" || value === "true";
+}
+
+function isRentalEnabled(value: unknown) {
+  return value === true || value === 1 || value === "1" || value === "true";
+}
+
 export const StoreHeaderCard = () => {
-  const { id } = useParams();
+  const { id, storeId: storeIdParam } = useParams();
+  const storeRouteId = id ?? storeIdParam;
+  const storeIdNum = Number(storeRouteId);
   const navigate = useNavigate();
-  const { data, error, refetch } = useGetStoresByIdQuery(Number(id), { skip:!id });
+  const [searchParams] = useSearchParams();
+  const shoppingDeliveryMode = useAppSelector(
+    (state) => state.globalConfig.shoppingDeliveryMode
+  );
+  const isOneDayShopping = shoppingDeliveryMode === "oneday";
+  const { data, error, refetch } = useGetStoresByIdQuery(storeIdNum, { skip: !storeRouteId });
+  const enabledOnStore = isOneDayDeliveryEnabled(data?.data?.oneDayDeliveryEnabled);
+  const { data: oneDaySettings } = useGetOneDaySettingsQuery(storeIdNum, {
+    skip: !storeRouteId || enabledOnStore,
+  });
+  const showOneDayDelivery =
+    enabledOnStore ||
+    isOneDayDeliveryEnabled(oneDaySettings?.data?.oneDayDeliveryEnabled);
+  const enabledRentalOnStore = isRentalEnabled(data?.data?.rentalEnabled);
+  const { data: rentalSettings } = useGetRentalSettingsQuery(storeIdNum, {
+    skip: !storeRouteId || enabledRentalOnStore,
+  });
+  const showRentalStore =
+    enabledRentalOnStore || isRentalEnabled(rentalSettings?.data?.rentalEnabled);
+
+  const storeCoords = React.useMemo(
+    () => resolveStoreCoordinates(data, oneDaySettings?.data),
+    [data, oneDaySettings?.data]
+  );
+
+  const customerDistanceKm = React.useMemo(() => {
+    const lat = localStorage.getItem("latitude");
+    const lng = localStorage.getItem("longitude");
+    if (!lat || !lng || !storeCoords) return null;
+    return (
+      Math.round(
+        haversineKm(
+          storeCoords.lat,
+          storeCoords.lng,
+          Number(lat),
+          Number(lng)
+        ) * 100
+      ) / 100
+    );
+  }, [storeCoords, isOneDayShopping, searchParams.get("delivery")]);
+
+  const goOneDayStore = () => {
+    navigate(`/Store/StoreDetails/${storeRouteId}?delivery=oneday`);
+  };
+
+  const goRentalStore = () => {
+    navigate(`/Store/${storeRouteId}/Rental`);
+  };
+
   const storeList = useAppSelector((state) => state.globalConfig.storeList);
   const notify = (value) => toast(value);
   const handleShare = () => {
@@ -40,40 +105,80 @@ export const StoreHeaderCard = () => {
   };
 
   return (
-    <div className="mt-2 grid md:grid-cols-2 StorecardHeader mb-2">
+    <div className="mt-2 StorecardHeader mb-2 rounded-2xl overflow-hidden">
+    <div className="grid md:grid-cols-2 gap-2 p-2">
     {/* Left Section */}
-    <div className="flex">
-      <div className="ps-2 items-center flex justify-start">
+    <div className="flex items-center min-w-0">
+      <div className="ps-1 items-center flex justify-start shrink-0">
         <Image
           isZoomed
           alt="Here no Image"
-          className="w-full object-contain max-h-[85px] p-1"
+          className="w-full object-contain max-h-[85px] max-w-[85px] p-1 rounded-xl"
           src={`${data?.data?.storeImage}`}
         />
       </div>
-      <div className="px-3">
-        <div className="xm:mt-1 mm:mt-2 maincolor text-sm font-semibold items-center">
+      <div className="px-3 min-w-0 flex-1">
+        <div className="maincolor text-base font-bold truncate">
           {data?.data?.storename}
         </div>
-        <div className="flex items-center">
-          <IconStar fill="#FF9900" />
-          <div className="textColortimingColor text-sm font-normal ms-2">
-            4:2
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
+          <div className="flex items-center">
+            <IconStar fill="#FF9900" />
+            <span className="textColortimingColor text-sm ms-1">4.2</span>
           </div>
+          <span className="textColortimingColor text-xs sm:text-sm">
+            Open: {data?.data?.openTime} AM – {data?.data?.closeTime} PM
+          </span>
+          <span className="textColortimingColor text-xs sm:text-sm">
+            Products: {data?.data?.totalProducts || 0}
+          </span>
         </div>
-        <div className="textColortimingColor flex items-center lg:text-sm">
-          <div className="lg:text-sm mm:text-sm ml:text-sm xm:text-xs xm:font-normal mm:font-normal">
-            Open :
-          </div>
-          <div className="ms-1 xm:text-xs xm:font-normal">
-            {data?.data?.openTime} AM - {data?.data?.closeTime} PM
-          </div>
-        </div>
-        <div className="textColortimingColor lg:mt-0.5 text-sm font-normal flex items-center">
-          <div> Products :</div>
-          <div className="ms-1">
-            {data?.data?.totalProducts || 0}
-          </div>
+        <div className="flex flex-wrap items-center gap-2 mt-2">
+          {showOneDayDelivery && (
+            <Chip
+              size="sm"
+              color="success"
+              variant={
+                isOneDayShopping || searchParams.get("delivery") === "oneday"
+                  ? "solid"
+                  : "flat"
+              }
+              className="cursor-pointer font-semibold"
+              onClick={goOneDayStore}
+            >
+              1-Day Delivery
+            </Chip>
+          )}
+          {showRentalStore && (
+            <Chip
+              size="sm"
+              color="secondary"
+              variant="flat"
+              className="cursor-pointer font-semibold"
+              onClick={goRentalStore}
+            >
+              Rent items
+            </Chip>
+          )}
+          {showOneDayDelivery && customerDistanceKm != null && (
+            <Chip size="sm" variant="bordered" color="success" className="text-emerald-800">
+              {customerDistanceKm.toFixed(1)} km away
+            </Chip>
+          )}
+          {storeCoords?.locationUrl && (
+            <Tooltip content="View shop on Google Maps">
+              <Chip
+                as="a"
+                href={storeCoords.locationUrl}
+                target="_blank"
+                size="sm"
+                variant="flat"
+                className="cursor-pointer text-default-600"
+              >
+                Shop on map
+              </Chip>
+            </Tooltip>
+          )}
         </div>
       </div>
     </div>
@@ -127,7 +232,7 @@ export const StoreHeaderCard = () => {
   
         {/* Location Button */}
         <div className="flex items-center justify-around">
-          <a href={data?.data?.location} target="_blank">
+          <a href={data?.data?.location || storeCoords?.locationUrl || "#"} target="_blank" rel="noreferrer">
             <Button
               radius="full"
               variant="shadow"
@@ -288,6 +393,7 @@ export const StoreHeaderCard = () => {
           </Button>
         </div>
       </div>
+    </div>
     </div>
   </div>
   );

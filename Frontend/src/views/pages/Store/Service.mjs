@@ -1,17 +1,17 @@
 import { createApi, fetchBaseQuery } from "@reduxjs/toolkit/query/react";
 import { infoData } from "../../../configData";
-import { prepareHeaders } from "../../../utils/authHelper.mjs";
+import { prepareHeaders, isAuthenticated } from "../../../utils/authHelper.mjs";
 
 const axiosBaseQuery = fetchBaseQuery({
-  baseUrl: infoData.baseApi, // Set your base URL
-  prepareHeaders: (headers, { getState }) => {
-    return prepareHeaders(headers, { getState });
-  },
+  baseUrl: infoData.baseApi,
+  credentials: "include",
+  prepareHeaders: (headers, api) => prepareHeaders(headers, api),
 });
 
 export const StoreApi = createApi({
   reducerPath: "StoreApi",
   baseQuery: axiosBaseQuery,
+  tagTypes: ["CustomerRentals", "RentalBooking"],
   endpoints: (builder) => ({
     getStoresProductByID: builder.query({
       query: ({ id, page = 1, limit = 20 } = {}) => ({
@@ -289,6 +289,180 @@ export const StoreApi = createApi({
         method: "GET",
       }),
     }),
+    getOneDayProducts: builder.query({
+      query: (storeId) => ({
+        url: `/one-day/products/public/${storeId}`,
+        method: "GET",
+      }),
+    }),
+    getOneDaySettings: builder.query({
+      query: (storeId) => ({
+        url: `/one-day/settings/${storeId}`,
+        method: "GET",
+      }),
+    }),
+    quoteOneDayDelivery: builder.mutation({
+      query: (body) => ({
+        url: `/one-day/orders/quote`,
+        method: "POST",
+        body,
+      }),
+    }),
+    trackOneDayOrder: builder.query({
+      query: (orderId) => ({
+        url: `/one-day/orders/${orderId}/track`,
+        method: "GET",
+      }),
+    }),
+    cancelOneDayOrder: builder.mutation({
+      query: ({ orderId, reason }) => ({
+        url: `/one-day/orders/${orderId}/cancel`,
+        method: "PATCH",
+        body: reason ? { reason } : {},
+      }),
+    }),
+    requestOneDayRefund: builder.mutation({
+      query: ({ orderId, reason }) => ({
+        url: `/one-day/orders/${orderId}/request-refund`,
+        method: "POST",
+        body: reason ? { reason } : {},
+      }),
+    }),
+    cancelCustomerOrder: builder.mutation({
+      query: ({ orderId, reason, requestRefund }) => ({
+        url: `/order/${orderId}/cancel`,
+        method: "PATCH",
+        body: {
+          ...(reason ? { reason } : {}),
+          ...(requestRefund === false ? { requestRefund: false } : {}),
+        },
+      }),
+    }),
+    requestOrderRefund: builder.mutation({
+      query: ({ orderId, reason }) => ({
+        url: `/order/${orderId}/request-refund`,
+        method: "POST",
+        body: reason ? { reason } : {},
+      }),
+    }),
+    getRentalCatalog: builder.query({
+      query: (storeId) => ({
+        url: `/rental/catalog/public/${storeId}`,
+        method: "GET",
+      }),
+    }),
+    getRentalSettings: builder.query({
+      query: (storeId) => ({
+        url: `/rental/settings/${storeId}`,
+        method: "GET",
+      }),
+    }),
+    quoteRentalBooking: builder.mutation({
+      query: (body) => ({
+        url: `/rental/bookings/quote`,
+        method: "POST",
+        body,
+      }),
+    }),
+    createRentalBooking: builder.mutation({
+      query: (body) => ({
+        url: `/rental/bookings`,
+        method: "POST",
+        body,
+      }),
+      invalidatesTags: (_result, _error, body) => [
+        { type: "CustomerRentals", id: body?.custId },
+        "CustomerRentals",
+        "RentalBooking",
+      ],
+    }),
+    getCustomerRentals: builder.query({
+      query: (custId) => ({
+        url: `/rental/bookings/customer`,
+        method: "GET",
+        params: custId ? { custId } : undefined,
+      }),
+      providesTags: (_result, _error, custId) => [
+        { type: "CustomerRentals", id: custId },
+        "CustomerRentals",
+      ],
+    }),
+    getRentalBooking: builder.query({
+      query: (arg) => {
+        const orderId = typeof arg === "object" ? arg.orderId : arg;
+        const custId = typeof arg === "object" ? arg.custId : undefined;
+        return {
+          url: `/rental/booking/${orderId}`,
+          method: "GET",
+          params: custId ? { custId } : undefined,
+        };
+      },
+      providesTags: (_result, _error, arg) => {
+        const orderId = typeof arg === "object" ? arg.orderId : arg;
+        return [{ type: "RentalBooking", id: orderId }];
+      },
+    }),
+    cancelRentalBooking: builder.mutation({
+      query: ({ orderId, reason, custId }) => ({
+        url: `/rental/bookings/${orderId}/cancel`,
+        method: "PATCH",
+        body: {
+          ...(reason ? { reason } : {}),
+          ...(custId ? { custId } : {}),
+        },
+      }),
+      invalidatesTags: (_result, _error, { orderId, custId }) => [
+        { type: "RentalBooking", id: orderId },
+        { type: "CustomerRentals", id: custId },
+        "CustomerRentals",
+      ],
+    }),
+    requestRentalReturn: builder.mutation({
+      query: ({ orderId, note, custId }) => ({
+        url: `/rental/bookings/${orderId}/return-request`,
+        method: "PATCH",
+        body: {
+          ...(note ? { note } : {}),
+          ...(custId ? { custId } : {}),
+        },
+      }),
+      invalidatesTags: (_result, _error, { orderId, custId }) => [
+        { type: "RentalBooking", id: orderId },
+        { type: "CustomerRentals", id: custId },
+        "CustomerRentals",
+      ],
+    }),
+    confirmRentalHandover: builder.mutation({
+      query: ({ orderId, custId }) => ({
+        url: `/rental/bookings/${orderId}/confirm-handover`,
+        method: "PATCH",
+        body: custId ? { custId } : {},
+      }),
+      invalidatesTags: (_result, _error, { orderId, custId }) => [
+        { type: "RentalBooking", id: orderId },
+        { type: "CustomerRentals", id: custId },
+        "CustomerRentals",
+      ],
+    }),
+    quoteRentalExtension: builder.mutation({
+      query: ({ orderId, newEndAt }) => ({
+        url: `/rental/bookings/${orderId}/extend/quote`,
+        method: "POST",
+        body: { newEndAt },
+      }),
+    }),
+    extendRentalBooking: builder.mutation({
+      query: ({ orderId, ...body }) => ({
+        url: `/rental/bookings/${orderId}/extend`,
+        method: "PATCH",
+        body,
+      }),
+      invalidatesTags: (_result, _error, { orderId, custId }) => [
+        { type: "RentalBooking", id: orderId },
+        { type: "CustomerRentals", id: custId },
+        "CustomerRentals",
+      ],
+    }),
   }),
 });
 
@@ -339,4 +513,27 @@ export const {
   useLazyGetStoresByPaymentTypeQuery,
   useLazyGetStoresProductByIDQuery,
   useLazyShiprocketServiceabilityQuery,
+  useGetOneDayProductsQuery,
+  useLazyGetOneDayProductsQuery,
+  useGetOneDaySettingsQuery,
+  useLazyGetOneDaySettingsQuery,
+  useQuoteOneDayDeliveryMutation,
+  useTrackOneDayOrderQuery,
+  useLazyTrackOneDayOrderQuery,
+  useCancelOneDayOrderMutation,
+  useRequestOneDayRefundMutation,
+  useCancelCustomerOrderMutation,
+  useRequestOrderRefundMutation,
+  useGetRentalCatalogQuery,
+  useGetRentalSettingsQuery,
+  useLazyGetRentalSettingsQuery,
+  useQuoteRentalBookingMutation,
+  useCreateRentalBookingMutation,
+  useGetCustomerRentalsQuery,
+  useGetRentalBookingQuery,
+  useCancelRentalBookingMutation,
+  useConfirmRentalHandoverMutation,
+  useRequestRentalReturnMutation,
+  useQuoteRentalExtensionMutation,
+  useExtendRentalBookingMutation,
 } = StoreApi;

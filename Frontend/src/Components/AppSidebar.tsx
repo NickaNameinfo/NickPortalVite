@@ -1,46 +1,31 @@
 import * as React from "react";
 import {
-  Accordion,
-  AccordionItem,
-  Avatar,
-  Button,
   Card,
   CardBody,
-  CardFooter,
-  CardHeader,
-  Checkbox,
   Image,
   Popover,
   PopoverContent,
   PopoverTrigger,
-  Switch,
-  User,
   cn,
   Listbox,
   ListboxItem,
-  useDisclosure,
   Tooltip,
+  Button,
 } from "@nextui-org/react";
-import {
-  Arrowleft,
-  Arrowright,
-  FormeIcon,
-  IconHome,
-  IconInfo,
-  IconMap,
-  IconMapRound,
-} from "./Icons";
-import { _nav } from "../_nav";
+import { Arrowleft, Arrowright, IconProfile } from "./Icons";
+import { NavCategoriesIcon } from "./SidebarNavIcons";
+import { sidebarSoonItems, sidebarFilterItems } from "../_nav";
+import type { SidebarNavItem } from "../_nav";
 import { Link, useNavigate } from "react-router-dom";
 import { useAppDispatch, useAppSelector } from "./Common/hooks";
 import Login from "../views/pages/login/Login";
-import { eraseCookie, getCookie } from "../JsFiles/CommonFunction.mjs";
+import { getCookie } from "../JsFiles/CommonFunction.mjs";
+import { clearAuthSession } from "../utils/authHelper.mjs";
 import {
   onGlobalCategorySearch,
   onGlobalPaymentSearch,
   onSearchGlobal,
   onUpdateCartModal,
-  onUpdateOrderModal,
   onUpdateOpenStore,
   updateLoginDetails,
   onUpdateSidebarExpand,
@@ -48,22 +33,112 @@ import {
 import { useGetCategoryQuery } from "../views/pages/Category/Service.mjs";
 import {
   useGetCartByOrderIdQuery,
+  useGetCustomerRentalsQuery,
   useGetOrderByOrderIdQuery,
 } from "../views/pages/Store/Service.mjs";
-import { OrderCard } from "./Card/OrderCard";
 import { BuyCard } from "./Card/BuyCard";
-import { IconForgotSVG } from "../Icons";
+import { NavCartIcon, NavLogoutIcon, NavOrdersIcon, NavRentalsIcon } from "./SidebarNavIcons";
+import "./style.scss";
+
+const SIDEBAR_ICON_INNER = "w-[18px] h-[18px]";
+
+type NavVisual = "default" | "soon" | "primary" | "selected";
+
+function squircleClass(visual: NavVisual) {
+  switch (visual) {
+    case "primary":
+      return "bg-[#4c86f9] text-white shadow-md";
+    case "selected":
+      return "bg-[#49a84c] text-white shadow-md";
+    case "soon":
+      return "bg-default-200/90 text-[#4c86f9]/70";
+    default:
+      return "bg-white text-[#4c86f9] shadow-sm border border-default-200/60";
+  }
+}
+
+function SidebarIconNavItem({
+  item,
+  visual = "default",
+  isActive = false,
+  onClick,
+  badge,
+}: {
+  item: SidebarNavItem;
+  visual?: NavVisual;
+  isActive?: boolean;
+  onClick?: () => void;
+  badge?: React.ReactNode;
+}) {
+  const Icon = item.Icon;
+  const label = item.name;
+  const disabled = visual === "soon" || Boolean(item.isSoon);
+  const tooltip = item.isSoon
+    ? `${item.name} — coming soon`
+    : item.info || item.name;
+
+  const content = (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "flex flex-col items-center w-full py-2 px-1 rounded-2xl transition-all",
+        isActive && "bg-white/70 shadow-sm ring-1 ring-[#49a84c]/30",
+        !isActive && "hover:bg-white/40",
+        disabled && "cursor-not-allowed opacity-70"
+      )}
+    >
+      <span
+        className={cn(
+          "w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 transition-colors",
+          squircleClass(visual)
+        )}
+      >
+        {Icon && <Icon className={SIDEBAR_ICON_INNER} />}
+      </span>
+      <span
+        className={cn(
+          "text-[9px] font-semibold text-center mt-1.5 leading-tight line-clamp-2 w-full px-0.5",
+          visual === "selected" || visual === "primary"
+            ? "text-gray-900"
+            : "text-gray-800"
+        )}
+      >
+        {label}
+      </span>
+      {item?.isSoon && (
+        <span className="text-[8px] text-green-700 font-bold mt-0.5">soon</span>
+      )}
+      {badge}
+    </button>
+  );
+
+  if (!tooltip) return content;
+
+  return (
+    <Tooltip content={tooltip} showArrow placement="right">
+      {content}
+    </Tooltip>
+  );
+}
 
 export const AppSidebar = () => {
-  const [selectedCategory, setSelectedCategory] = React.useState([]);
+  const globalCategorySearch = useAppSelector(
+    (state) => state.globalConfig.globalCategorySearch
+  );
+  const selectedCategoryIds = React.useMemo(() => {
+    if (!globalCategorySearch) return [];
+    return String(globalCategorySearch)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }, [globalCategorySearch]);
   const currentloginDetails = useAppSelector(
     (state) => state.globalConfig.currentloginDetails
   );
   const isOpenCartModal = useAppSelector(
     (state) => state.globalConfig.isOpenCartModal
-  );
-  const isOPenOrderModal = useAppSelector(
-    (state) => state.globalConfig.isOpenOrderModal
   );
   const isProductDetailsModalOpen = useAppSelector(
     (state) => state.globalConfig.isProductDetailsModalOpen
@@ -71,90 +146,82 @@ export const AppSidebar = () => {
   const isSideBarExpand = useAppSelector(
     (state) => state.globalConfig.isSideBarExpand
   );
-  const { data, refetch } = useGetCategoryQuery();
+  const { data } = useGetCategoryQuery();
   const [onSeletedItem, setOnSelectedItem] = React.useState(null);
-  const [oderIsOpen, setOrderIsOpen] = React.useState(false);
   const [isPopOverOpen, setIsPopOverOpen] = React.useState(false);
+  const [categoriesOpen, setCategoriesOpen] = React.useState(false);
   const id = getCookie("id") || localStorage.getItem("id");
   const dispatch = useAppDispatch();
+  const navigate = useNavigate();
 
-  const {
-    data: cart,
-    error: cartError,
-    refetch: cartRefetch,
-  } = useGetCartByOrderIdQuery(Number(id), {skip: !id, refetchOnMountOrArgChange: true});
+  const { data: cart } = useGetCartByOrderIdQuery(Number(id), {
+    skip: !id,
+    refetchOnMountOrArgChange: true,
+  });
 
-  const {
-    data: orderList,
-    error: orderListError,
-    refetch: orderListRefetch,
-  } = useGetOrderByOrderIdQuery(Number(id), {skip:!id, refetchOnMountOrArgChange: true});
+  const { data: orderList } = useGetOrderByOrderIdQuery(Number(id), {
+    skip: !id,
+    refetchOnMountOrArgChange: true,
+  });
 
-  const itemClasses = {
-    base: "py-0 w-full",
-    title: "text-white text-sm font-normal",
-    trigger:
-      "px-2 py-0 data-[hover=true]:bg-default-10 rounded-lg h-10 flex items-center",
-    indicator: "text-medium",
-    content: "text-small px-2",
+  const { data: rentalList } = useGetCustomerRentalsQuery(Number(id), {
+    skip: !id,
+    refetchOnMountOrArgChange: true,
+  });
+
+  const hasCategorySelection = selectedCategoryIds.length > 0;
+  const userInitial =
+    currentloginDetails?.data?.firstName?.charAt(0)?.toUpperCase() || "U";
+
+  const toggleCategory = (categoryId: string | number) => {
+    const idStr = String(categoryId);
+    const next = selectedCategoryIds.includes(idStr)
+      ? selectedCategoryIds.filter((cid) => cid !== idStr)
+      : [...selectedCategoryIds, idStr];
+    onSearchByCategory(next.length ? next.join(",") : null);
   };
 
   React.useEffect(() => {
-    onSearchByCategory(
-      selectedCategory?.length > 0 ? selectedCategory?.join(",") : null
-    );
-  }, [selectedCategory]);
-
-  React.useEffect(() => {
-    if (isProductDetailsModalOpen?.isOpen || isOpenCartModal || isOPenOrderModal) {
+    if (isProductDetailsModalOpen?.isOpen || isOpenCartModal) {
       setIsPopOverOpen(false);
+      setCategoriesOpen(false);
     }
-  }, [isProductDetailsModalOpen, isOpenCartModal, isOPenOrderModal]);
+  }, [isProductDetailsModalOpen, isOpenCartModal]);
 
   const handleLogOut = () => {
-    eraseCookie("token");
-    eraseCookie("role");
-    eraseCookie("id");
-    eraseCookie("vendorId");
-    eraseCookie("storeId");
-    eraseCookie("plan");
+    clearAuthSession();
     dispatch(updateLoginDetails(null));
-    location.reload();
+    window.location.href = "/";
   };
 
-  const onSearchByCategory = (id) => {
+  const onSearchByCategory = (categoryIds: string | null) => {
     dispatch(onSearchGlobal(null));
-    dispatch(onGlobalCategorySearch(id));
+    dispatch(onGlobalCategorySearch(categoryIds));
     dispatch(onGlobalPaymentSearch(null));
   };
 
-  const handleFilters = (result) => {
-    const isPaymentFilter = typeof result?.key === "number"; // 1=PreBooking, 2=Online, 3=COD
+  const handleFilters = (result: SidebarNavItem) => {
+    const isPaymentFilter = typeof result?.key === "number";
     if (onSeletedItem === result.key) {
       dispatch(onGlobalPaymentSearch(null));
       dispatch(onUpdateOpenStore(false));
       setOnSelectedItem(null);
       dispatch(onSearchGlobal(null));
       dispatch(onGlobalCategorySearch(null));
-      if (isPaymentFilter) {
-        setSelectedCategory([]);
-      }
     } else {
       dispatch(onGlobalPaymentSearch(result?.key));
       setOnSelectedItem(result.key);
       if (isPaymentFilter) {
-        // Payment filter should win over other filters
         dispatch(onSearchGlobal(null));
         dispatch(onGlobalCategorySearch(null));
         dispatch(onUpdateOpenStore(false));
-        setSelectedCategory([]);
       }
     }
     if (result?.key === "Hospitals") {
-      onSearchByCategory(20);
+      onSearchByCategory("20");
       dispatch(onUpdateOpenStore(false));
     } else if (result?.key === "Hotels") {
-      onSearchByCategory(21);
+      onSearchByCategory("21");
       dispatch(onUpdateOpenStore(false));
     } else if (result?.key === "Open Shop") {
       dispatch(onSearchGlobal(null));
@@ -167,283 +234,259 @@ export const AppSidebar = () => {
   return (
     <>
       <div
-        className={`navBarStyle 
-          transition-all duration-300 fixed top-0 h-full shadow-md z-20
-           overflow-y-auto
-          ${
-            isSideBarExpand
-              ? "left-0 md:-left-full"
-              : "-left-full md:left-0 md:relative min-w-[230px]"
-          }       
-        `}
+        className={cn(
+          "navBarStyle transition-all duration-300 fixed top-0 h-full shadow-md z-20 overflow-y-auto",
+          isSideBarExpand
+            ? "left-0 md:-left-full"
+            : "-left-full md:left-0 md:relative min-w-[88px] max-w-[88px]",
+          "max-w-[88px]"
+        )}
       >
         <Link
           to="/"
-          className="flex items-center justify-between px-4 border-b-2 border-b-white text-gray-900 dark:text-white group logoCls"
+          className="flex flex-col items-center justify-center px-1 border-b border-white/50 logoCls py-2 gap-1"
         >
-          <div className="rounded-sm">
-            <Image
-              alt="Woman listing to music"
-              className={` rounded-xl object-fit max-h-[42px] min-w-[80px]`}
-              src="https://nicknameinfotech.com/img/new-logo.png"
-              // src="../assets/logo.jpg"
-            />
-          </div>
-          <span
-            onClick={() => {
+          <Image
+            alt="NickName InfoTech"
+            className="rounded-lg object-contain max-h-[28px] w-[52px]"
+            src="https://nicknameinfotech.com/img/new-logo.png"
+          />
+          <button
+            type="button"
+            className="p-0.5 opacity-70 hover:opacity-100"
+            onClick={(e) => {
+              e.preventDefault();
               dispatch(onUpdateSidebarExpand(!isSideBarExpand));
             }}
           >
             {isSideBarExpand ? <Arrowleft /> : <Arrowright />}
-          </span>
+          </button>
         </Link>
-        <aside id="default-sidebar" className="h-[87vh]" aria-label="Sidebar">
-          <div className="h-full px-3 pb-2 pt-0 overflow-y-auto custom-scrollbar">
-            <div
-              className="scroll-content h-fit left-0 top-0 transition-transform z-40"
-              style={{
-                paddingBottom: "21%",
-              }}
-            >
-              {_nav?.map((result) =>
-                result?.menuType === "single" ? (
-                  <div
-                    key={result.key}
-                    style={
-                      !result?.isSoon
-                        ? {
-                            backgroundColor: `${
-                              result?.key === onSeletedItem
-                                ? "#49a84cd4"
-                                : "white"
-                            } `,
-                          }
-                        : {}
-                    }
-                    className={"rounded-lg cursor-pointer"}
-                    onClick={() => {
-                      handleFilters(result);
-                    }}
+
+        <aside
+          id="default-sidebar"
+          className="h-[87vh] flex flex-col px-1 pb-1"
+          aria-label="Sidebar"
+        >
+          <div className="flex-1 min-h-0 pt-1 overflow-y-auto custom-scrollbar">
+            <div className="flex flex-col items-center gap-0.5 w-full">
+              {sidebarSoonItems.map((item) => (
+                <SidebarIconNavItem key={item.key} item={item} visual="soon" />
+              ))}
+
+              <Popover
+                isOpen={categoriesOpen}
+                onOpenChange={setCategoriesOpen}
+                placement="right-start"
+                showArrow
+                offset={12}
+              >
+                <PopoverTrigger className="w-full">
+                  <button
+                    type="button"
+                    className={cn(
+                      "flex flex-col items-center w-full py-2 px-1 rounded-2xl transition-all",
+                      (categoriesOpen || hasCategorySelection) &&
+                        "bg-white/70 shadow-sm ring-1 ring-[#4c86f9]/35"
+                    )}
                   >
-                    <div
-                      className={`my-3 p-2 text-sm flex items-center text-gray-900 rounded-lg ${
-                        result?.isSoon ? "bg-[#d3d3d385]" : "dark:text-white"
-                      } `}
+                    <span
+                      className={cn(
+                        "w-10 h-10 rounded-2xl flex items-center justify-center shadow-md",
+                        "bg-[#4c86f9] text-white"
+                      )}
                     >
-                      <div className="flex justify-between w-full items-center">
-                        <div
-                          className={
-                            result?.isSoon || result?.key === onSeletedItem
-                              ? "flex w-full justify-between"
-                              : "flex"
-                          }
-                        >
-                          {result?.info && (
-                            <Tooltip content={result?.info} showArrow><span><IconInfo fill="#FF0000" width={15} className={"mr-2"}/></span></Tooltip>
-                          )}
-                          <p className="text-black text-sm font-normal">
-                            {result?.name}
-                          </p>
-                          {result?.isSoon ? (
-                            <p className="text-green-700 text-[0.6rem] font-mono me-2">
-                              coming soon
-                            </p>
-                          ) : result?.key === onSeletedItem ? (
-                            <p className="text-green-700 text-[0.6rem] font-mono me-2">
-                              Selected
-                            </p>
-                          ) : null}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div key={result.key} className="rounded-lg mb-3">
-                    <Accordion
-                      itemClasses={itemClasses}
-                      className="text-foreground rounded-lg"
-                      style={{
-                        backgroundColor: "#4c86f9",
-                        // opacity: 4,
-                      }}
-                    >
-                      <AccordionItem
-                        key={result.key}
-                        aria-label={result?.name}
-                        title={result?.name}
-                        className="p-0 m-0 text-white"
-                      >
-                        <ul>
-                          {data?.data?.map((data) => {
-                            return (
-                              <li key={data?.id} className="pb-2 m-0">
-                                <div className="flex items-center justify-between mb-0.5">
-                                  <div className="flex items-center">
-                                    <p
-                                      className="me-2 text-white mt-0.5"
-                                      style={{
-                                        height: "4px",
-                                        width: "4px",
-                                        borderRadius: "8px",
-                                        backgroundColor: "#f6bc00",
-                                      }}
-                                    ></p>
-                                    <p className="ms-2 text-white font-normal text-sm">
-                                      {data?.name}
-                                    </p>
-                                  </div>
-                                  <div>
-                                    <Checkbox
-                                      classNames={{
-                                        label: [
-                                          "text-small",
-                                          "text-yellow-300",
-                                          "font-light",
-                                          "hover:bg-cyan-500",
-                                          "data-[hover=true]:bg-cyan-500",
-                                        ],
-                                        wrapper: [
-                                          "before:border-0",
-                                          "before:bg-cyan-500",
-                                          "data-[hover=true]:bg-cyan-500",
-                                        ],
-                                      }}
-                                      value={data?.id}
-                                      className="m-0 p-0"
-                                      onChange={(e) => {
-                                        setSelectedCategory((prev) => {
-                                          // Check if the category is already selected
-                                          if (prev.includes(data?.id)) {
-                                            // If it is, remove it from the array
-                                            return prev.filter(
-                                              (id) => id !== data?.id
-                                            );
-                                          } else {
-                                            // If not, add it to the array
-                                            return [...prev, data?.id];
-                                          }
-                                        });
-                                      }}
-                                      size="sm"
-                                      color="success"
-                                      radius="none"
-                                    />
-                                  </div>
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </AccordionItem>
-                    </Accordion>
-                  </div>
-                )
-              )}
-            </div>
-            <div
-              style={{
-                textAlign: currentloginDetails?.data?.email ? "left" : "right",
-              }}
-              className={`absolute bottom-0 rounded-lg w-11/12 ${
-                currentloginDetails?.data?.email ? "bg-white" : ""
-              } p-1`}
-            >
-              {!currentloginDetails?.data?.email ? (
-                <Login />
-              ) : (
-                <div className="flex justify-between w-full items-center">
-                  <p className="text-black text-sm font-normal w-full">
-                    <Popover
-                      showArrow
-                      placement="bottom"
-                      className="w-full"
-                      isOpen={isPopOverOpen}
-                      onOpenChange={(open) => {
-                        if (!isProductDetailsModalOpen?.isOpen) {
-                          setIsPopOverOpen(true);
-                        }
-                      }}
-                      onClose={() => setIsPopOverOpen(false)}
-                    >
-                      <PopoverTrigger>
-                        <User
-                          as="button"
-                          name={currentloginDetails?.data?.firstName}
-                          description="Your Details"
-                          className="transition-transform"
-                          // avatarProps={{
-                          //   src: "https://i.pravatar.cc/150?u=a04258114e29026702d",
-                          // }}
-                        />
-                      </PopoverTrigger>
-                      <PopoverContent className="p-0">
-                        <Card
-                          shadow="none"
-                          className="min-w-[230px] border-none bg-transparent p-0"
-                        >
-                          <CardBody className="p-0 w-full">
-                            <Listbox
-                              aria-label="User Menu"
-                              onAction={(key) => {
-                                if (key === "logOut") {
-                                  handleLogOut();
-                                }
-                              }}
-                              itemClasses={{
-                                base: "first:rounded-t-medium last:rounded-b-medium rounded-none gap-3 h-12 data-[hover=true]:bg-default-100/80",
-                              }}
-                            >
-                              <ListboxItem
-                                key="issues"
-                                endContent={orderList?.data?.length}
-                                startContent={<IconHome />}
-                                onClick={() =>
-                                  dispatch(onUpdateOrderModal(true))
-                                }
-                              >
-                                Orders
-                              </ListboxItem>
-                              <ListboxItem
-                                key="pull_requests"
-                                endContent={cart?.data?.length}
-                                startContent={<IconHome />}
-                                onClick={() =>
-                                  dispatch(onUpdateCartModal({
-                                    isOpen: true,
-                                    item: null,
-                                    qty: 0,
-                                    type: "Product",
-                                  }))
-                                }
-                              >
-                                Cart
-                              </ListboxItem>
-                              <ListboxItem
-                                key="discussions"
-                                // endContent={90}
-                                startContent={<IconHome />}
-                              >
-                                Profile
-                              </ListboxItem>
-                              <ListboxItem
-                                key="logOut"
-                                startContent={<IconHome />}
-                              >
-                                Log Out
-                              </ListboxItem>
-                            </Listbox>
-                          </CardBody>
-                        </Card>
-                      </PopoverContent>
-                    </Popover>
+                      <NavCategoriesIcon className={SIDEBAR_ICON_INNER} />
+                    </span>
+                    <span className="text-[9px] font-semibold text-center mt-1.5 leading-tight text-gray-900">
+                      Categories
+                    </span>
+                    {hasCategorySelection && (
+                      <span className="text-[8px] bg-[#49a84c] text-white rounded-full px-1.5 mt-0.5 font-bold">
+                        {selectedCategoryIds.length}
+                      </span>
+                    )}
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent className="p-3 w-[290px]">
+                  <p className="text-sm font-semibold mb-3 text-foreground">
+                    Categories
                   </p>
-                </div>
-              )}
+                  <div className="grid grid-cols-3 gap-2 max-h-[300px] overflow-y-auto custom-scrollbar">
+                    {data?.data?.map((cat) => {
+                      const isSelected = selectedCategoryIds.includes(
+                        String(cat?.id)
+                      );
+                      return (
+                        <button
+                          key={cat?.id}
+                          type="button"
+                          onClick={() => toggleCategory(cat?.id)}
+                          className={cn(
+                            "flex flex-col items-center p-2 rounded-xl border-2 transition-all",
+                            isSelected
+                              ? "border-[#49a84c] bg-[#49a84c]/10 shadow-sm"
+                              : "border-default-200 hover:border-[#4c86f9]/40 bg-white"
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "w-10 h-10 rounded-lg flex items-center justify-center text-sm font-bold",
+                              isSelected
+                                ? "bg-[#49a84c] text-white"
+                                : "bg-[#4c86f9]/15 text-[#4c86f9]"
+                            )}
+                          >
+                            {cat?.name?.charAt(0)?.toUpperCase() || "?"}
+                          </span>
+                          <span className="text-[9px] text-center mt-1 line-clamp-2 leading-tight text-gray-800">
+                            {cat?.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {hasCategorySelection && (
+                    <Button
+                      size="sm"
+                      variant="light"
+                      className="mt-2 w-full text-danger"
+                      onPress={() => onSearchByCategory(null)}
+                    >
+                      Clear all categories
+                    </Button>
+                  )}
+                </PopoverContent>
+              </Popover>
+
+              {sidebarFilterItems.map((item) => {
+                const selected = item.key === onSeletedItem;
+                return (
+                  <SidebarIconNavItem
+                    key={item.key}
+                    item={item}
+                    visual={selected ? "selected" : "default"}
+                    isActive={selected}
+                    onClick={() => handleFilters(item)}
+                  />
+                );
+              })}
             </div>
+          </div>
+
+          <div className="shrink-0 w-full pt-1 border-t border-white/40">
+            {!currentloginDetails?.data?.email ? (
+              <Login />
+            ) : (
+              <Popover
+                showArrow
+                placement="right"
+                isOpen={isPopOverOpen}
+                onOpenChange={(open) => {
+                  if (!isProductDetailsModalOpen?.isOpen) {
+                    setIsPopOverOpen(open);
+                  }
+                }}
+              >
+                <PopoverTrigger className="w-full">
+                  <button
+                    type="button"
+                    className="flex flex-col items-center w-full py-2 px-1 rounded-2xl hover:bg-white/40 transition-all"
+                  >
+                    <span className="w-10 h-10 rounded-2xl bg-gray-700 text-white text-sm font-bold flex items-center justify-center shadow-sm">
+                      {userInitial}
+                    </span>
+                    <span className="text-[9px] font-semibold text-center mt-1.5 leading-tight text-gray-800 line-clamp-1 w-full">
+                      {currentloginDetails?.data?.firstName}
+                    </span>
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent className="p-0">
+                  <Card shadow="none" className="min-w-[200px] border-none p-0">
+                    <CardBody className="p-0 w-full">
+                      <Listbox
+                        aria-label="User Menu"
+                        onAction={(key) => {
+                          if (key === "logOut") handleLogOut();
+                        }}
+                        itemClasses={{
+                          base: "first:rounded-t-medium last:rounded-b-medium rounded-none gap-2 h-9 min-h-9 text-sm data-[hover=true]:bg-default-100/80",
+                        }}
+                      >
+                        <ListboxItem
+                          key="orders"
+                          endContent={orderList?.data?.length}
+                          startContent={
+                            <NavOrdersIcon className="w-4 h-4 text-[#4c86f9]" />
+                          }
+                          onClick={() => {
+                            setIsPopOverOpen(false);
+                            navigate("/Orders");
+                          }}
+                        >
+                          Orders
+                        </ListboxItem>
+                        <ListboxItem
+                          key="rentals"
+                          endContent={rentalList?.data?.length}
+                          startContent={
+                            <NavRentalsIcon className="w-4 h-4 text-[#6942CB]" />
+                          }
+                          onClick={() => {
+                            setIsPopOverOpen(false);
+                            navigate("/Rentals");
+                          }}
+                        >
+                          My rentals
+                        </ListboxItem>
+                        <ListboxItem
+                          key="cart"
+                          endContent={cart?.data?.length}
+                          startContent={
+                            <NavCartIcon className="w-4 h-4 text-[#4c86f9]" />
+                          }
+                          onClick={() => {
+                            setIsPopOverOpen(false);
+                            dispatch(
+                              onUpdateCartModal({
+                                isOpen: true,
+                                item: null,
+                                qty: 0,
+                                type: "Product",
+                              })
+                            );
+                          }}
+                        >
+                          Cart
+                        </ListboxItem>
+                        <ListboxItem
+                          key="profile"
+                          startContent={<IconProfile className="w-4 h-4" />}
+                          onClick={() => {
+                            setIsPopOverOpen(false);
+                            navigate("/Orders");
+                          }}
+                        >
+                          Profile & history
+                        </ListboxItem>
+                        <ListboxItem
+                          key="logOut"
+                          startContent={
+                            <NavLogoutIcon className="w-4 h-4 text-danger" />
+                          }
+                          className="text-danger"
+                        >
+                          Log Out
+                        </ListboxItem>
+                      </Listbox>
+                    </CardBody>
+                  </Card>
+                </PopoverContent>
+              </Popover>
+            )}
           </div>
         </aside>
       </div>
-      {isOPenOrderModal && <OrderCard />}
       {isOpenCartModal && <BuyCard />}
     </>
   );

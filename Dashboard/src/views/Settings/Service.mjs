@@ -205,6 +205,7 @@ export const SettingsApi = createApi({
 
 export const {
   useGetStoreMenuPermissionsQuery,
+  useLazyGetStoreMenuPermissionsQuery,
   useUpdateStoreMenuPermissionMutation,
   useBulkUpdateStoreMenuPermissionsMutation,
   useGetSubUsersQuery,

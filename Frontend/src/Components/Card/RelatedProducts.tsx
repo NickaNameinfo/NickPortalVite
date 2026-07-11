@@ -11,6 +11,7 @@ import { ProductDetail } from "../DetailsModales/ProductDetail";
 import { infoData } from "../../configData";
 import { useAppDispatch } from "../Common/hooks";
 import { onUpdateProductDetailsModal } from "../Common/globalSlice";
+import { isOneDayProductItem } from "../../utils/productOneDay.mjs";
 
 export const RelatedProducts = ({
   item = null,
@@ -19,6 +20,7 @@ export const RelatedProducts = ({
   from = null,
   popOverOnClose = null,
   lineHeight = 8,
+  useOneDayPrice = false,
 }) => {
 
   const dispatch = useAppDispatch();
@@ -26,6 +28,11 @@ export const RelatedProducts = ({
   // Helper function to get the display price
   const getDisplayPrice = () => {
     const product = item?.product || item;
+
+    if (useOneDayPrice) {
+      const oneDay = Number(product?.oneDayPrice);
+      if (oneDay > 0) return oneDay;
+    }
     
     // If sizeUnitSizeMap exists, use the first size's price
     if (product?.sizeUnitSizeMap) {
@@ -82,6 +89,8 @@ export const RelatedProducts = ({
 
   const displayPrice = getDisplayPrice();
   const displayUnitSize = getDisplayUnitSize();
+  const showOneDayBadge =
+    useOneDayPrice || isOneDayProductItem(item);
   return (
     <>
       <Card
@@ -99,8 +108,14 @@ export const RelatedProducts = ({
         {!isHideImage && (
           <CardBody className="overflow-visible p-0">
             <div className="relative">
-              <span className="bg-slate-700 z-50 absolute text-white text-xs font-medium px-2.5 py-1 rounded-ss-xl rounded-ee-xl dark:bg-gray-700 dark:text-gray-300">
-                Available
+              <span
+                className={`z-50 absolute top-0 left-0 text-white text-xs font-medium px-2.5 py-1 rounded-ss-xl rounded-ee-xl ${
+                  showOneDayBadge
+                    ? "bg-emerald-600 font-semibold"
+                    : "bg-slate-700 dark:bg-gray-700 dark:text-gray-300"
+                }`}
+              >
+                {showOneDayBadge ? "1-Day" : "Available"}
               </span>
               <Image
                 isZoomed

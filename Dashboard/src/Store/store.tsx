@@ -14,6 +14,8 @@ import { BillingApi } from "../views/Billing/Service.mjs";
 import { InventoryApi } from "../views/Inventory/Service.mjs";
 import { SettingsApi } from "../views/Settings/Service.mjs";
 import { InvoiceFormatsApi } from "../views/InvoiceFormats/Service.mjs";
+import { OneDayApi } from "../views/OneDayDelivery/Service.mjs";
+import { RentalApi } from "../views/RentalStore/Service.mjs";
 export const store = configureStore({
   reducer: {
     [VendorApi.reducerPath]: VendorApi.reducer,
@@ -29,6 +31,8 @@ export const store = configureStore({
     [InventoryApi.reducerPath]: InventoryApi.reducer,
     [SettingsApi.reducerPath]: SettingsApi.reducer,
     [InvoiceFormatsApi.reducerPath]: InvoiceFormatsApi.reducer,
+    [OneDayApi.reducerPath]: OneDayApi.reducer,
+    [RentalApi.reducerPath]: RentalApi.reducer,
     globalConfig: globalConfigSlice,
   },
   middleware: (getDefaultMiddleware) =>
@@ -45,7 +49,9 @@ export const store = configureStore({
       BillingApi.middleware,
       InventoryApi.middleware,
       SettingsApi.middleware,
-      InvoiceFormatsApi.middleware
+      InvoiceFormatsApi.middleware,
+      OneDayApi.middleware,
+      RentalApi.middleware
     ),
 });
 setupListeners(store.dispatch);

@@ -5,6 +5,8 @@ import {
   useDeleteStoreMutation,
   useUpdateStoreMutation,
 } from "./Service.mjs";
+import { OneDayStoreSwitch } from "./OneDayStoreSwitch";
+import { RentalStoreSwitch } from "./RentalStoreSwitch";
 import {
   Button,
   Chip,
@@ -15,18 +17,60 @@ import {
   User,
 } from "@nextui-org/react";
 import { useNavigate } from "react-router-dom";
+import { getCookie, setCookie } from "../../JsFiles/CommonFunction.mjs";
+
+function isStoreActive(store: any) {
+  const status = store?.status;
+  if (status === 1 || status === "1" || status === true) return true;
+  const normalized = String(status || "").toLowerCase();
+  return normalized === "active" || normalized === "1";
+}
+
+function isTruthyFlag(value: unknown) {
+  return value === true || value === "true" || value === 1 || value === "1";
+}
+
+function isOneDayEnabled(store: any, oneDayStatus: Record<string, boolean>) {
+  const id = String(store?.id ?? "");
+  if (oneDayStatus[id] !== undefined) return oneDayStatus[id];
+  return isTruthyFlag(store?.oneDayDeliveryEnabled) || isTruthyFlag(store?.menuPermissions?.OneDayDelivery);
+}
+
+function isRentalEnabled(store: any, rentalStatus: Record<string, boolean>) {
+  const id = String(store?.id ?? "");
+  if (rentalStatus[id] !== undefined) return rentalStatus[id];
+  return isTruthyFlag(store?.rentalEnabled) || isTruthyFlag(store?.menuPermissions?.RentalStore);
+}
 
 const StoreList = () => {
   const navigate = useNavigate();
+  const currentRole = getCookie("role");
 
   const [DeleteData] = useDeleteStoreMutation();
   const [UpdateStore, { isLoading: isUpdatingStore }] = useUpdateStoreMutation();
-  const { data, error, refetch } = useGetStoreQuery(undefined, { refetchOnMountOrArgChange: true });
+  const { data, refetch } = useGetStoreQuery(undefined, { refetchOnMountOrArgChange: true });
+  const [oneDayStatus, setOneDayStatus] = React.useState<Record<string, boolean>>({});
+  const [rentalStatus, setRentalStatus] = React.useState<Record<string, boolean>>({});
+
+  const stores = React.useMemo(
+    () => (data?.data || []).filter((s: any) => !Boolean(s?.isTrashed)),
+    [data?.data]
+  );
+
+  const onOneDayEnabledChange = React.useCallback((storeId: string, enabled: boolean) => {
+    setOneDayStatus((prev) => ({ ...prev, [storeId]: enabled }));
+  }, []);
+
+  const onRentalEnabledChange = React.useCallback((storeId: string, enabled: boolean) => {
+    setRentalStatus((prev) => ({ ...prev, [storeId]: enabled }));
+  }, []);
 
   const defaultCloumns = [
     "storename",
     "deliveryPartner",
     "shiprocketPickupLocation",
+    "oneDayDelivery",
+    "rentalStore",
     "storeaddress",
     "ownername",
     "phone",
@@ -40,6 +84,8 @@ const StoreList = () => {
     { name: "storename", id: "storename", sortable: true },
     { name: "Delivery partner", id: "deliveryPartner", sortable: true },
     { name: "Shiprocket pickup", id: "shiprocketPickupLocation", sortable: true },
+    { name: "One-day delivery", id: "oneDayDelivery", sortable: true },
+    { name: "Rental store", id: "rentalStore", sortable: true },
     { name: "storeaddress", id: "storeaddress", sortable: true },
     { name: "email", id: "email", sortable: true },
     { name: "phone", id: "phone" },
@@ -62,7 +108,6 @@ const StoreList = () => {
           refetch();
         }
       } catch (e) {
-        // Keep silent for now; caller UI doesn't display errors.
         // eslint-disable-next-line no-console
         console.error("[StoreList] Delete failed", e);
       }
@@ -170,6 +215,34 @@ const StoreList = () => {
             </div>
           );
         }
+        case "oneDayDelivery": {
+          if (currentRole !== "0") {
+            return <span className="text-default-400 text-xs">—</span>;
+          }
+          return (
+            <OneDayStoreSwitch
+              key={`oneday-${user?.id}`}
+              storeId={user?.id}
+              storeActive={isStoreActive(user)}
+              storeRow={user}
+              onEnabledChange={onOneDayEnabledChange}
+            />
+          );
+        }
+        case "rentalStore": {
+          if (currentRole !== "0") {
+            return <span className="text-default-400 text-xs">—</span>;
+          }
+          return (
+            <RentalStoreSwitch
+              key={`rental-${user?.id}`}
+              storeId={user?.id}
+              storeActive={isStoreActive(user)}
+              storeRow={user}
+              onEnabledChange={onRentalEnabledChange}
+            />
+          );
+        }
         case "status":
           return (
             <Chip
@@ -181,7 +254,10 @@ const StoreList = () => {
               {cellValue}
             </Chip>
           );
-        case "actions":
+        case "actions": {
+          const storeId = String(user?.id ?? "");
+          const mapped = isOneDayEnabled(user, oneDayStatus);
+          const rentalMapped = isRentalEnabled(user, rentalStatus);
           return (
             <div className="relative flex justify-end items-center gap-2">
               <Dropdown>
@@ -191,15 +267,46 @@ const StoreList = () => {
                   </Button>
                 </DropdownTrigger>
                 <DropdownMenu aria-label="Store actions">
-                  {/* <DropdownItem>View</DropdownItem> */}
                   <DropdownItem
+                    key="edit"
                     onPress={() => {
                       navigate(`/Stores/Edit/${user?.id}`);
                     }}
                   >
                     Edit
                   </DropdownItem>
+                  {mapped && currentRole === "0" ? (
+                    <DropdownItem
+                      key="oneday-admin"
+                      onPress={() => navigate("/OneDay/AdminReports/orders")}
+                    >
+                      One-day reports
+                    </DropdownItem>
+                  ) : null}
+                  {mapped && currentRole !== "0" ? (
+                    <DropdownItem
+                      key="oneday-store"
+                      onPress={() => {
+                        setCookie("storeId", storeId, 60 * 24 * 7);
+                        navigate("/OneDay");
+                      }}
+                    >
+                      One-day delivery
+                    </DropdownItem>
+                  ) : null}
+                  {rentalMapped && currentRole !== "0" ? (
+                    <DropdownItem
+                      key="rental-store"
+                      onPress={() => {
+                        setCookie("storeId", storeId, 60 * 24 * 7);
+                        navigate("/Rental");
+                      }}
+                    >
+                      Rental store
+                    </DropdownItem>
+                  ) : null}
                   <DropdownItem
+                    key="delete"
                     className="text-danger"
                     color="danger"
                     onPress={() => {
@@ -212,11 +319,21 @@ const StoreList = () => {
               </Dropdown>
             </div>
           );
+        }
         default:
           return cellValue;
       }
     },
-    [UpdateStore, isUpdatingStore, navigate, onDelete, refetch]
+    [
+      UpdateStore,
+      currentRole,
+      isUpdatingStore,
+      navigate,
+      onDelete,
+      onOneDayEnabledChange,
+      oneDayStatus,
+      refetch,
+    ]
   );
 
   return (
@@ -226,12 +343,9 @@ const StoreList = () => {
           defaultCloumns={defaultCloumns}
           renderCell={renderCell}
           columns={columns}
-          // Main list shows both active and inactive. Trash is controlled by `isTrashed`.
-          tableItems={(data?.["data"] || []).filter((s: any) => !Boolean(s?.isTrashed))}
+          tableItems={stores}
           isStatusFilter={true}
           showColumnsFilter={false}
-          // addButtonLabel="Add Store"
-          // onAddClick={() => navigate("/Stores/Add")}
         />
       )}
     </div>

@@ -5,12 +5,12 @@ import { prepareHeaders } from "../../../utils/authHelper.mjs";
 // Note: Login and Register endpoints don't require auth, but other endpoints do
 const axiosBaseQuery = fetchBaseQuery({
   baseUrl: infoData.baseApi, // Set your base URL
-  prepareHeaders: (headers, { getState, endpoint }) => {
+  prepareHeaders: (headers, api) => {
     // Skip auth for login/register endpoints
-    if (endpoint === 'Login' || endpoint === 'register') {
+    if (api.endpoint === "Login" || api.endpoint === "register") {
       return headers;
     }
-    return prepareHeaders(headers, { getState });
+    return prepareHeaders(headers, api);
   },
 });
 
