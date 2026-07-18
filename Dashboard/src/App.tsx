@@ -24,6 +24,13 @@ import "react-toastify/dist/ReactToastify.css";
 const EmployeeLogin = React.lazy(() => import("./views/OneDayDelivery/employee/Login"));
 const EmployeeOrders = React.lazy(() => import("./views/OneDayDelivery/employee/Orders"));
 const EmployeeOrderDeliver = React.lazy(() => import("./views/OneDayDelivery/employee/OrderDeliver"));
+const PrivacyPolicy = React.lazy(() => import("./views/pages/privacyPolicy/index"));
+const TermsAndCondition = React.lazy(() => import("./views/pages/termsAndCondition/index"));
+const ShippingPolicy = React.lazy(() => import("./views/pages/shippingPolicy/index"));
+const CancellationAndRefund = React.lazy(
+  () => import("./views/pages/cancellationAndRefund/index")
+);
+const ContactUs = React.lazy(() => import("./views/pages/contactUs/index"));
 const loading = (
   <div className="pt-3 text-center">
     <div className="sk-spinner sk-spinner-pulse"></div>
@@ -257,6 +264,11 @@ function App() {
           <Route path="/employee/login" element={<EmployeeLogin />} />
           <Route path="/employee/orders" element={<EmployeeOrders />} />
           <Route path="/employee/orders/:orderId" element={<EmployeeOrderDeliver />} />
+          <Route path="/PrivacyPolicy" element={<PrivacyPolicy />} />
+          <Route path="/TermsAndCondition" element={<TermsAndCondition />} />
+          <Route path="/ShippingPolicy" element={<ShippingPolicy />} />
+          <Route path="/CancellationAndRefund" element={<CancellationAndRefund />} />
+          <Route path="/Contactus" element={<ContactUs />} />
           {!token ? (
             <>
               <Route path="/" element={<Login />} />

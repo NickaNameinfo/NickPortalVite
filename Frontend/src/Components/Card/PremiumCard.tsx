@@ -113,10 +113,15 @@ export const PremiumCard = ({
     id: userId,
     productId: productItem?.id,
   };
-  const { data, error, refetch } = useGetCartByProductIdQuery(productId, {
+  const { data, error, refetch, isUninitialized } = useGetCartByProductIdQuery(productId, {
     skip: !userId || !productItem?.id,
   });
   const MySwal = withReactContent(Swal);
+
+  const safeRefetchCart = React.useCallback(() => {
+    if (!userId || !productItem?.id || isUninitialized) return;
+    void refetch();
+  }, [userId, productItem?.id, isUninitialized, refetch]);
 
   const showOneDayBadge =
     effectiveUseOneDayPrice || isOneDayProductItem(item) || isOneDayProductItem(productItem);
@@ -207,9 +212,10 @@ export const PremiumCard = ({
   }, [selectedSize, sizeUnitSizeMap, item, productItem, effectiveUseOneDayPrice, resolveOneDayPrice]);
 
   React.useEffect(() => {
-    onRefresh && dispatch(onRefreshCart(false));
-    refetch();
-  }, [onRefresh]);
+    if (!onRefresh) return;
+    dispatch(onRefreshCart(false));
+    safeRefetchCart();
+  }, [onRefresh, dispatch, safeRefetchCart]);
 
   const handleAddCart = async (type) => {
     if (!userId) {
@@ -262,7 +268,7 @@ export const PremiumCard = ({
         const result = await updateCart(tempCartValue);
         if (result?.data?.success) {
           applyDeliverySplit();
-          refetch();
+          safeRefetchCart();
           dispatch(onRefreshCart(true));
         }
       } catch (error: any) {
@@ -281,7 +287,7 @@ export const PremiumCard = ({
         const result = await addCart(tempCartValue);
         if (result?.data?.success) {
           applyDeliverySplit();
-          refetch();
+          safeRefetchCart();
           dispatch(onRefreshCart(true));
         } else {
           MySwal.fire({

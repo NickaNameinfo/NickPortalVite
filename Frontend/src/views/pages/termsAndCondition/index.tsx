@@ -2,124 +2,136 @@ import React from "react";
 
 const TermsAndCondition = () => {
   return (
-    <div className="bg-gray-100 p-6 md:p-8 lg:p-10 text-gray-800">
-      <h1 className="text-3xl font-bold mb-4">Terms and Conditions</h1>
-      <p className="mb-2 text-gray-600">Last updated: January 07, 2025</p>
-      <p className="mb-4">
-        Please read these terms and conditions carefully before using Our
-        Service.
+    <div className="bg-gray-100 text-gray-800 p-6 md:p-12 rounded-lg shadow-lg max-w-5xl mx-auto">
+      <h1 className="text-3xl font-bold text-gray-900 mb-4">
+        Terms &amp; Conditions
+      </h1>
+      <p className="text-sm text-gray-600 mb-6">Last updated: July 18, 2026</p>
+
+      <p className="mb-6">
+        Please read these Terms and Conditions carefully before using
+        NicknamePortal. By accessing or using our platform, you agree to be
+        bound by these Terms.
       </p>
-      <h2 className="text-2xl font-semibold mt-6 mb-4">Interpretation and Definitions</h2>
-      <h3 className="text-xl font-semibold mb-3">Interpretation</h3>
+
+      <h2 className="text-2xl font-semibold text-gray-900 mb-3">The Service</h2>
       <p className="mb-4">
-        The words of which the initial letter is capitalized have meanings
-        defined under the following conditions. The following definitions shall
-        have the same meaning regardless of whether they appear in singular or
-        in plural.
+        NicknamePortal is a multi-store marketplace platform that enables
+        customers to:
       </p>
-      <h3 className="text-xl font-semibold mb-3">Definitions</h3>
-      <p className="mb-4">For the purposes of these Terms and Conditions:</p>
-      <ul className="list-disc list-inside space-y-2 mb-4">
+      <ul className="list-disc list-inside space-y-2 mb-6">
+        <li>Browse local stores and product catalogs.</li>
+        <li>Place standard ecommerce orders.</li>
         <li>
-          <p>
-            <strong>Affiliate:</strong> means an entity that controls, is
-            controlled by or is under common control with a party, where
-            "control" means ownership of 50% or more of the shares, equity
-            interest, or other securities entitled to vote for election of
-            directors or other managing authority.
-          </p>
+          Book one-day delivery or trial products (where enabled by the
+          seller).
         </li>
         <li>
-          <p>
-            <strong>Country:</strong> refers to: 15/7 Sivaji Street, T-Nagar,
-            Chennai - 600017.
-          </p>
-        </li>
-        <li>
-          <p>
-            <strong>Company:</strong> (referred to as either "the Company",
-            "We", "Us" or "Our" in this Agreement) refers to nickname portal.
-          </p>
-        </li>
-        <li>
-          <p>
-            <strong>Device:</strong> means any device that can access the
-            Service, such as a computer, a cellphone, or a digital tablet.
-          </p>
-        </li>
-        <li>
-          <p>
-            <strong>Service:</strong> refers to the Website.
-          </p>
-        </li>
-        <li>
-          <p>
-            <strong>Terms and Conditions:</strong> (also referred to as "Terms")
-            mean these Terms and Conditions that form the entire agreement
-            between You and the Company regarding the use of the Service
-          </p>
-        </li>
-        <li>
-          <p>
-            <strong>Third-party Social Media Service:</strong> means any
-            services or content (including data, information, products, or
-            services) provided by a third-party that may be displayed, included,
-            or made available by the Service.
-          </p>
-        </li>
-        <li>
-          <p>
-            <strong>Website:</strong> refers to nickname portal, accessible from{" "}
-            <a
-              href="https://nicknameportal.shop"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-blue-500 underline"
-            >
-              https://nicknameportal.shop
-            </a>
-          </p>
-        </li>
-        <li>
-          <p>
-            <strong>You:</strong> means the individual accessing or using the
-            Service, or the company, or other legal entity on behalf of which
-            such individual is accessing or using the Service, as applicable.
-          </p>
+          Book short-term rental items on an hourly or daily basis.
         </li>
       </ul>
-      <h2 className="text-2xl font-semibold mt-6 mb-4">Acknowledgment</h2>
-      <p className="mb-4">
-        These are the Terms and Conditions governing the use of this Service and
-        the agreement that operates between You and the Company. These Terms and
-        Conditions set out the rights and obligations of all users regarding the
-        use of the Service.
+
+      <h2 className="text-2xl font-semibold text-gray-900 mb-3">
+        Eligibility &amp; Accounts
+      </h2>
+      <p className="mb-6">
+        You must be at least 18 years old to create an account, place orders, or
+        book rentals. You are solely responsible for maintaining the
+        confidentiality of your login credentials.
       </p>
+
+      <h2 className="text-2xl font-semibold text-gray-900 mb-3">
+        Marketplace Role &amp; Product Restrictions
+      </h2>
       <p className="mb-4">
-        Your access to and use of the Service is conditioned on Your acceptance
-        of and compliance with these Terms and Conditions. These Terms and
-        Conditions apply to all visitors, users, and others who access or use
-        the Service.
+        NicknamePortal acts as an intermediary connecting customers with
+        independent stores. Product quality, inventory availability, pricing,
+        delivery fulfillment, rental item condition, and store-specific policies
+        are the sole responsibility of the selling store.
       </p>
-      <p className="mb-4">
-        By accessing or using the Service You agree to be bound by these Terms
-        and Conditions. If You disagree with any part of these Terms and
-        Conditions, then You may not access the Service.
+      <p className="mb-6">
+        <strong>Prohibited Items:</strong> Stores are strictly prohibited from
+        listing or selling any products that are not government-approved.
+        Selling unauthorized, banned, or non-government-approved items will
+        result in immediate termination of the store&apos;s account, and
+        Nickname Infotech will take strict legal action against the offending
+        store.
       </p>
-      <p className="mb-4">
-        You represent that you are over the age of 18. The Company does not
-        permit those under 18 to use the Service.
+
+      <h2 className="text-2xl font-semibold text-gray-900 mb-3">
+        Orders, Pricing &amp; Platform Fees
+      </h2>
+      <ul className="list-disc list-inside space-y-3 mb-6">
+        <li>
+          <strong>Estimates:</strong> Prices, taxes, discounts, and delivery
+          charges displayed at checkout remain estimates until the order is
+          formally confirmed by the store.
+        </li>
+        <li>
+          <strong>Payment Methods:</strong> Options include online payment, Cash
+          on Delivery (COD), or advance payments, subject to individual store
+          configurations.
+        </li>
+        <li>
+          <strong>Platform Deductions:</strong> Nickname Infotech applies the
+          following platform fees and deductions on order fulfillments:
+          <ul className="list-disc list-inside ml-6 mt-2 space-y-1">
+            <li>
+              For orders below ₹100, Nickname Infotech will deduct ₹18 per
+              order.
+            </li>
+            <li>
+              For orders above ₹100, Nickname Infotech will deduct ₹38 per
+              order.
+            </li>
+          </ul>
+        </li>
+        <li>
+          <strong>Geographic Restrictions:</strong> One-day and trial orders
+          require location verification and are strictly limited by the
+          store&apos;s maximum delivery radius.
+        </li>
+        <li>
+          <strong>Rental Requirements:</strong> Rental bookings may require a
+          non-refundable online advance payment, valid ID verification, and
+          acceptance of the store&apos;s specific rental agreement.
+        </li>
+      </ul>
+
+      <h2 className="text-2xl font-semibold text-gray-900 mb-3">
+        Limitation of Liability
+      </h2>
+      <p className="mb-6">
+        To the maximum extent permitted by law, NicknamePortal is not liable for
+        indirect, incidental, or consequential losses arising from delayed
+        deliveries, defective products supplied by independent stores, or rental
+        equipment misuse. Our total liability for platform-related issues is
+        strictly limited to the amount paid through the platform for the
+        specific affected booking or order.
       </p>
-      <p className="mb-4">
-        Your access to and use of the Service is also conditioned on Your
-        acceptance of and compliance with the Privacy Policy of the Company. Our
-        Privacy Policy describes Our policies and procedures on the collection,
-        use, and disclosure of Your personal information when You use the
-        Application or the Website and tells You about Your privacy rights and
-        how the law protects You. Please read Our Privacy Policy carefully
-        before using Our Service.
-      </p>
-      {/* Continue styling the rest of the sections */}
+
+      <h2 className="text-2xl font-semibold text-gray-900 mb-3">Contact</h2>
+      <ul className="list-disc list-inside space-y-2">
+        <li>
+          Email:{" "}
+          <a
+            href="mailto:support@nicknameinfotech.com"
+            className="text-blue-500 hover:underline"
+          >
+            support@nicknameinfotech.com
+          </a>
+        </li>
+        <li>
+          Phone:{" "}
+          <a
+            href="tel:+918111071866"
+            className="text-blue-500 hover:underline"
+          >
+            +91 8111071866
+          </a>
+        </li>
+        <li>Address: 38, CL Rd, Periyapet, Vaniyambadi, Tamil Nadu 635751</li>
+      </ul>
     </div>
   );
 };

@@ -38,6 +38,19 @@ const Subscriptions = React.lazy(
   () => import("../src/views/Subscriptions/index")
 );
 const Dashboard = React.lazy(() => import("../src/views/Dashboard/index"));
+const PrivacyPolicy = React.lazy(
+  () => import("../src/views/pages/privacyPolicy/index")
+);
+const TermsAndCondition = React.lazy(
+  () => import("../src/views/pages/termsAndCondition/index")
+);
+const ShippingPolicy = React.lazy(
+  () => import("../src/views/pages/shippingPolicy/index")
+);
+const CancellationAndRefund = React.lazy(
+  () => import("../src/views/pages/cancellationAndRefund/index")
+);
+const ContactUs = React.lazy(() => import("../src/views/pages/contactUs/index"));
 const YourOrders = React.lazy(() => import("../src/views/Orders/index"));
 const AddBill = React.lazy(() => import("../src/views/Billing/AddBill"));
 const BillsList = React.lazy(() => import("../src/views/Billing/BillsList"));
@@ -148,6 +161,15 @@ const routes = [
   { path: "/Rental/AdminReports", element: <Navigate to="/Rental/AdminReports/bookings" replace /> },
   { path: "/Rental/AdminReports/:tab", name: "RentalAdminReports", element: RentalAdminReports },
   { path: "/Inventory/Outbound", name: "InventoryOutbound", element: OutboundInventory },
+  { path: "/PrivacyPolicy", name: "PrivacyPolicy", element: PrivacyPolicy },
+  { path: "/TermsAndCondition", name: "TermsAndCondition", element: TermsAndCondition },
+  { path: "/ShippingPolicy", name: "ShippingPolicy", element: ShippingPolicy },
+  {
+    path: "/CancellationAndRefund",
+    name: "CancellationAndRefund",
+    element: CancellationAndRefund,
+  },
+  { path: "/Contactus", name: "ContactUs", element: ContactUs },
 ];
 
 export default routes;

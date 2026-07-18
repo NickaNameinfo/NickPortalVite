@@ -197,10 +197,12 @@ export function getMaxSlabKm(slabs = []) {
 }
 
 export function getEffectiveMaxRadiusKm(settings) {
+  // Prefer store maxDeliveryRadiusKm; fall back to charge slabs only if unset.
+  const saved = Number(settings?.maxDeliveryRadiusKm) || 0;
+  if (saved > 0) return saved;
   const slabs = settings?.deliveryChargeSlabs || [];
   const maxSlab = getMaxSlabKm(slabs);
-  const saved = Number(settings?.maxDeliveryRadiusKm) || 0;
-  return Math.max(maxSlab, saved);
+  return maxSlab > 0 ? maxSlab : 10;
 }
 
 export function getChargeFromSlabs(distanceKm, slabs = []) {

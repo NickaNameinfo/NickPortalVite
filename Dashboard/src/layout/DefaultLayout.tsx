@@ -1,19 +1,33 @@
 import React from "react";
 import { useNavigate } from "react-router-dom";
-import { AppContent, AppSidebar } from "../Components";
+import { AppContent, AppFooter, AppSidebar } from "../Components";
 import { getCookie } from "../JsFiles/CommonFunction.mjs";
 import { ToastContainer } from "react-toastify";
 import { useDisableRightClick } from "../utils/rightClickHandler";
 import { useOneDayNotifications } from "../hooks/useOneDayNotifications";
+import { useOrderNotifications } from "../hooks/useOrderNotifications";
+import { useRentalNotifications } from "../hooks/useRentalNotifications";
 
 const DefaultLayout = () => {
   const navigate = useNavigate();
   // Check both token cookies
   const token = getCookie("token") || getCookie("XSRF-token");
-  const storeId = getCookie("storeId");
+  const storeId = getCookie("storeId") || getCookie("vendorId");
   const role = getCookie("role");
 
+  useOrderNotifications({
+    storeId,
+    isAdmin: role === "0",
+    enabled: !!token,
+  });
+
   useOneDayNotifications({
+    storeId,
+    isAdmin: role === "0",
+    enabled: !!token,
+  });
+
+  useRentalNotifications({
     storeId,
     isAdmin: role === "0",
     enabled: !!token,
@@ -47,11 +61,11 @@ const DefaultLayout = () => {
             </div>
           </div>
         </div>
-        {/* <AppFooter /> */}
+        <AppFooter />
       </main>
       <ToastContainer
         position="top-center"
-        autoClose={1000}
+        autoClose={4000}
         hideProgressBar={false}
         newestOnTop={false}
         closeOnClick

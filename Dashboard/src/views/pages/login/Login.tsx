@@ -135,7 +135,7 @@ const Login = () => {
         console.error('[Login] Login failed:', result);
         if (result?.data?.data && !result?.data?.data?.verify) {
           alert(
-            "Please connect admin and activate your account Support : 8270564998"
+            "Please connect admin and activate your account Support : 8111071866"
           );
         } else {
           console.log('3452345234', result);
