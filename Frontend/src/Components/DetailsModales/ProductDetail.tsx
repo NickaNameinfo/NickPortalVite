@@ -22,6 +22,14 @@ import {
 } from "@nextui-org/react";
 import React from "react";
 import {
+  formatVariantLabel,
+  getUniqueVariantColors,
+  getVariantColor,
+  getVariantKeysForColor,
+  getVariantSize,
+  mapHasColors,
+} from "../../utils/sizeVariantHelpers";
+import {
   IconHeart,
   IconLocation,
   IconMapRound,
@@ -91,12 +99,13 @@ export const ProductDetail = (props: ProductDetailProps) => {
   const [isOpen, setIsOpen] = React.useState(false);
   const [customization, setCustomization] = React.useState(null);
   const [selectedSize, setSelectedSize] = React.useState<string>("");
+  const [selectedColor, setSelectedColor] = React.useState<string>("");
   const [selectedWeight, setSelectedWeight] = React.useState<string>("");
   const [currentPrice, setCurrentPrice] = React.useState<number>(0);
   const [currentStock, setCurrentStock] = React.useState<number>(0);
   const [currentDiscount, setCurrentDiscount] = React.useState<number>(0);
   const [originalPrice, setOriginalPrice] = React.useState<number>(0);
-  const [sizeUnitSizeMap, setSizeUnitSizeMap] = React.useState<Record<string, { unitSize: string; qty: string; price: string; discount: string; discount: string; total: string; grandTotal: string }> | null>(null);
+  const [sizeUnitSizeMap, setSizeUnitSizeMap] = React.useState<Record<string, { color?: string; size?: string; unitSize: string; qty: string; price: string; discount: string; discountPer?: string; total: string; grandTotal: string }> | null>(null);
   const [feedback, setFeedback] = React.useState<string>("");
   const [rating, setRating] = React.useState<number>(0);
   const [orderDeliveryType, setOrderDeliveryType] = React.useState<"oneday" | "standard">("standard");
@@ -473,6 +482,7 @@ export const ProductDetail = (props: ProductDetailProps) => {
 
         if (sizeToSelect && parsed[sizeToSelect]) {
           setSelectedSize(sizeToSelect);
+          setSelectedColor(getVariantColor(sizeToSelect, parsed[sizeToSelect]));
           const sizeData = parsed[sizeToSelect];
           // Prioritize total/grandTotal (discounted price) over price
           const sizePrice = Number(sizeData.total) || Number(sizeData.grandTotal) || Number(sizeData.price) || 0;
@@ -588,6 +598,11 @@ export const ProductDetail = (props: ProductDetailProps) => {
     const newLineQty = currentLineQty + delta;
     const newTotalQty = totalQty + delta;
 
+    if (type === "add" && sizeUnitSizeMap && Object.keys(sizeUnitSizeMap).length > 0 && !selectedSize) {
+      toast.error(`Please select a ${mapHasColors(sizeUnitSizeMap) ? "color and size" : "size"}`);
+      return;
+    }
+
     const stockAvailable =
       currentStock > 0
         ? currentStock
@@ -607,7 +622,9 @@ export const ProductDetail = (props: ProductDetailProps) => {
       price: priceToUse,
       total: qty * priceToUse,
       qty,
-      unitSize: product?.unitSize,
+      unitSize: selectedSize && sizeUnitSizeMap?.[selectedSize]
+        ? sizeUnitSizeMap[selectedSize].unitSize
+        : product?.unitSize,
       photo: product?.photo ?? props?.item?.photo,
       storeId: storeIdToUse,
       size: selectedSize || "",
@@ -1010,26 +1027,100 @@ export const ProductDetail = (props: ProductDetailProps) => {
                           )}
                         </div>
                       )}
-                      {/* Size Selection - Box Style */}
+                      {/* Color + Size Selection */}
                       {sizeUnitSizeMap && Object.keys(sizeUnitSizeMap).length > 0 && (
                         <div className="mt-3">
+                          {mapHasColors(sizeUnitSizeMap) && (
+                            <div className="mb-3">
+                              <div className="mb-2">
+                                <span className="text-gray-600 text-sm">Color: </span>
+                                <span className="font-semibold text-black text-sm">
+                                  {selectedColor ? selectedColor.toUpperCase() : "Select"}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                {getUniqueVariantColors(sizeUnitSizeMap).map((color) => {
+                                  const isSelected =
+                                    selectedColor.trim().toLowerCase() ===
+                                    color.trim().toLowerCase();
+                                  return (
+                                    <button
+                                      key={color}
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedColor(color);
+                                        const keys = getVariantKeysForColor(
+                                          sizeUnitSizeMap,
+                                          color
+                                        );
+                                        const nextKey =
+                                          keys.find((k) => k === selectedSize) ||
+                                          keys[0] ||
+                                          "";
+                                        if (nextKey) {
+                                          setSelectedSize(nextKey);
+                                          if (orderDeliveryType === "oneday") return;
+                                          const sizeData = sizeUnitSizeMap[nextKey];
+                                          const sizePrice =
+                                            Number(sizeData.total) ||
+                                            Number(sizeData.grandTotal) ||
+                                            Number(sizeData.price) ||
+                                            0;
+                                          const sizeOriginalPrice = Number(sizeData.price) || 0;
+                                          const sizeDiscount = Number(sizeData.discount) || 0;
+                                          const sizeStock = Number(sizeData.unitSize) || 0;
+                                          if (sizePrice > 0) {
+                                            setCurrentPrice(sizePrice);
+                                            setOriginalPrice(sizeOriginalPrice);
+                                            setCurrentDiscount(sizeDiscount);
+                                            setCurrentStock(sizeStock);
+                                          }
+                                        }
+                                      }}
+                                      className={`
+                                        px-4 py-2 rounded border-2 transition-all text-sm
+                                        ${isSelected
+                                          ? "border-blue-600 bg-blue-50 text-black font-medium"
+                                          : "border-dashed border-gray-300 bg-white text-black hover:border-gray-400"
+                                        }
+                                        min-w-[80px] text-center
+                                      `}
+                                    >
+                                      {color.toUpperCase()}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                           <div className="mb-2">
                             <span className="text-gray-600 text-sm">Size: </span>
                             <span className="font-semibold text-black text-sm">
-                              {selectedSize ? selectedSize.toUpperCase() : "Select"}
+                              {selectedSize
+                                ? formatVariantLabel(
+                                    selectedSize,
+                                    sizeUnitSizeMap[selectedSize]
+                                  ).toUpperCase()
+                                : "Select"}
                             </span>
                           </div>
                           <div className="flex flex-wrap gap-2">
-                            {Object.keys(sizeUnitSizeMap).map((size) => {
+                            {(mapHasColors(sizeUnitSizeMap) && selectedColor
+                              ? getVariantKeysForColor(sizeUnitSizeMap, selectedColor)
+                              : Object.keys(sizeUnitSizeMap)
+                            ).map((size) => {
                               const sizeData = sizeUnitSizeMap[size];
                               const isSelected = selectedSize === size;
                               const unitSize = sizeData.unitSize || "";
+                              const sizeOnly = getVariantSize(size, sizeData);
 
                               return (
                                 <button
                                   key={size}
+                                  type="button"
                                   onClick={() => {
                                     setSelectedSize(size);
+                                    setSelectedColor(getVariantColor(size, sizeData));
                                     if (orderDeliveryType === "oneday") return;
                                     const sizePrice = Number(sizeData.total) || Number(sizeData.grandTotal) || Number(sizeData.price) || 0;
                                     const sizeOriginalPrice = Number(sizeData.price) || 0;
@@ -1052,7 +1143,9 @@ export const ProductDetail = (props: ProductDetailProps) => {
                                     min-w-[80px] text-center
                                   `}
                                 >
-                                  {unitSize ? `${size.toUpperCase()}: ${unitSize}` : size.toUpperCase()}
+                                  {unitSize
+                                    ? `${sizeOnly.toUpperCase()}: ${unitSize}`
+                                    : sizeOnly.toUpperCase()}
                                 </button>
                               );
                             })}

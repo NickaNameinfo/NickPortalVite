@@ -26,6 +26,11 @@ import {
   getKeyValue,
 } from "@nextui-org/react";
 import { IconDelete, IconInfo, IconLocation, ModalCloseIcon } from "../Icons";
+import {
+  findMatchingVariantKey,
+  formatVariantLabel,
+  parseVariantKey,
+} from "../../utils/sizeVariantHelpers";
 import { useBoolean } from "../Common/CustomHooks";
 import { useAppDispatch, useAppSelector } from "../Common/hooks";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -649,6 +654,11 @@ export const BuyCard = (props: any) => {
           : product.sizeUnitSizeMap;
         if (sizeMap[product.size]) {
           availableStock = Number(sizeMap[product.size].unitSize) || 0;
+        } else {
+          const matched = findMatchingVariantKey(sizeMap, product.size);
+          if (matched) {
+            availableStock = Number(sizeMap[matched].unitSize) || 0;
+          }
         }
       } catch (e) {
         console.warn("Failed to parse sizeUnitSizeMap for stock check:", e);
@@ -714,14 +724,11 @@ export const BuyCard = (props: any) => {
             sizeUnitSizeMap = product.sizeUnitSizeMap;
           }
 
-          // Find matching size key (case-insensitive)
-          let matchingSizeKey: string | null = null;
-          for (const key in sizeUnitSizeMap) {
-            if (key.toLowerCase() === size.toLowerCase()) {
-              matchingSizeKey = key;
-              break;
-            }
-          }
+          // Find matching size key (case-insensitive + color||size)
+          let matchingSizeKey: string | null = findMatchingVariantKey(
+            sizeUnitSizeMap,
+            size
+          );
 
           if (matchingSizeKey) {
             const sizeData = sizeUnitSizeMap[matchingSizeKey];
@@ -2860,7 +2867,14 @@ export const BuyCard = (props: any) => {
                                                 </span>
                                                 <span className="text-[11px] text-slate-500">
                                                   Qty: {it.qty ?? 1}
-                                                  {it.size ? ` • ${it.size}` : ""}
+                                                  {it.size
+                                                    ? ` • ${formatVariantLabel(
+                                                        String(it.size),
+                                                        typeof it.sizeUnitSizeMap === "object"
+                                                          ? it.sizeUnitSizeMap?.[it.size]
+                                                          : parseVariantKey(String(it.size))
+                                                      )}`
+                                                    : ""}
                                                 </span>
                                                 <span className="text-[11px] text-emerald-700 font-semibold">
                                                   Delivery:{" "}
@@ -2937,7 +2951,14 @@ export const BuyCard = (props: any) => {
                                               </span>
                                               <span className="text-[11px] text-slate-500">
                                                 Qty: {it.qty ?? 1}
-                                                {it.size ? ` • ${it.size}` : ""}
+                                                {it.size
+                                                  ? ` • ${formatVariantLabel(
+                                                      String(it.size),
+                                                      typeof it.sizeUnitSizeMap === "object"
+                                                        ? it.sizeUnitSizeMap?.[it.size]
+                                                        : parseVariantKey(String(it.size))
+                                                    )}`
+                                                  : ""}
                                               </span>
                                               <span className="text-[11px] text-amber-800 font-semibold">
                                                 Delivery:{" "}

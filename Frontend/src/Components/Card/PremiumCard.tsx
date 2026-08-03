@@ -27,6 +27,14 @@ import {
 } from "../Icons";
 import { useParams } from "react-router-dom";
 import {
+  formatVariantLabel,
+  getUniqueVariantColors,
+  getVariantColor,
+  getVariantKeysForColor,
+  getVariantSize,
+  mapHasColors,
+} from "../../utils/sizeVariantHelpers";
+import {
   useGetCartByProductIdQuery,
   useAddCartMutation,
   useUpdateCartMutation,
@@ -63,9 +71,10 @@ export const PremiumCard = ({
 }) => {
 
   const [selectedSize, setSelectedSize] = React.useState<string>("");
+  const [selectedColor, setSelectedColor] = React.useState<string>("");
   const [selectedWeight, setSelectedWeight] = React.useState<string>("");
   const [currentPrice, setCurrentPrice] = React.useState<number>(0);
-  const [sizeUnitSizeMap, setSizeUnitSizeMap] = React.useState<Record<string, { unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string }> | null>(null);
+  const [sizeUnitSizeMap, setSizeUnitSizeMap] = React.useState<Record<string, { color?: string; size?: string; unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string }> | null>(null);
   const [selectedImageIndex, setSelectedImageIndex] = React.useState<number>(0);
 
   const onRefresh = useAppSelector((state) => state.globalConfig.onRefreshCart);
@@ -162,6 +171,7 @@ export const PremiumCard = ({
 
         if (sizeToSelect && parsed[sizeToSelect]) {
           setSelectedSize(sizeToSelect);
+          setSelectedColor(getVariantColor(sizeToSelect, parsed[sizeToSelect]));
           const sizeData = parsed[sizeToSelect];
           const sizePrice = Number(sizeData.price) || Number(sizeData.total) || Number(sizeData.grandTotal) || 0;
           if (sizePrice > 0) {
@@ -221,6 +231,13 @@ export const PremiumCard = ({
     if (!userId) {
       MySwal.fire({
         title: <p>Please login and continue shopping</p>,
+      });
+      return;
+    }
+
+    if (sizeUnitSizeMap && Object.keys(sizeUnitSizeMap).length > 0 && !selectedSize) {
+      MySwal.fire({
+        title: <p>Please select a {mapHasColors(sizeUnitSizeMap) ? "color and size" : "size"}</p>,
       });
       return;
     }
@@ -419,25 +436,77 @@ export const PremiumCard = ({
                 Stocks
               </p>
             </div>
-            {/* Size Selection - Box Style */}
+            {/* Color + Size Selection */}
             {sizeUnitSizeMap && Object.keys(sizeUnitSizeMap).length > 0 && (
               <div className="mt-2">
+                {mapHasColors(sizeUnitSizeMap) && (
+                  <div className="mb-2">
+                    <div className="mb-1">
+                      <span className="text-gray-600 text-xs">Color: </span>
+                      <span className="font-semibold text-black text-xs">
+                        {selectedColor ? selectedColor.toUpperCase() : "Select"}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {getUniqueVariantColors(sizeUnitSizeMap).map((color) => {
+                        const isSelected =
+                          selectedColor.trim().toLowerCase() === color.trim().toLowerCase();
+                        return (
+                          <button
+                            key={color}
+                            type="button"
+                            onClick={() => {
+                              setSelectedColor(color);
+                              const keys = getVariantKeysForColor(sizeUnitSizeMap, color);
+                              const nextKey =
+                                keys.find((k) => k === selectedSize) || keys[0] || "";
+                              if (nextKey) setSelectedSize(nextKey);
+                            }}
+                            className={`
+                              px-3 py-1.5 rounded border-2 transition-all text-xs
+                              ${isSelected
+                                ? "border-blue-600 bg-blue-50 text-black font-medium"
+                                : "border-dashed border-gray-300 bg-white text-black hover:border-gray-400"
+                              }
+                              min-w-[20px] text-center
+                            `}
+                          >
+                            {color.toUpperCase()}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="mb-2">
                   <span className="text-gray-600 text-xs">Size: </span>
                   <span className="font-semibold text-black text-xs">
-                    {selectedSize ? selectedSize.toUpperCase() : "Select"}
+                    {selectedSize
+                      ? formatVariantLabel(
+                          selectedSize,
+                          sizeUnitSizeMap[selectedSize]
+                        ).toUpperCase()
+                      : "Select"}
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {Object.keys(sizeUnitSizeMap).map((size) => {
+                  {(mapHasColors(sizeUnitSizeMap) && selectedColor
+                    ? getVariantKeysForColor(sizeUnitSizeMap, selectedColor)
+                    : Object.keys(sizeUnitSizeMap)
+                  ).map((size) => {
                     const sizeData = sizeUnitSizeMap[size];
                     const isSelected = selectedSize === size;
+                    const sizeOnly = getVariantSize(size, sizeData);
                     const unitSize = sizeData.unitSize || "";
 
                     return (
                       <button
                         key={size}
-                        onClick={() => setSelectedSize(size)}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSize(size);
+                          setSelectedColor(getVariantColor(size, sizeData));
+                        }}
                         className={`
                           px-3 py-1.5 rounded border-2 transition-all text-xs
                           ${isSelected
@@ -447,7 +516,9 @@ export const PremiumCard = ({
                           min-w-[20px] text-center
                         `}
                       >
-                        {unitSize ? `${size.toUpperCase()}: ${unitSize}` : size.toUpperCase()}
+                        {unitSize
+                          ? `${sizeOnly.toUpperCase()}: ${unitSize}`
+                          : sizeOnly.toUpperCase()}
                       </button>
                     );
                   })}
