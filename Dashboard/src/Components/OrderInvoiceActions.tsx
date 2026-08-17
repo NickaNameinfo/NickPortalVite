@@ -2,7 +2,7 @@ import React from "react";
 import { Button } from "@nextui-org/react";
 import { getCookie } from "../JsFiles/CommonFunction.mjs";
 import { getAuthHeaders } from "../utils/authHelper.mjs";
-import { downloadOrderInvoice, printOrderInvoice } from "../utils/orderInvoicePrint.mjs";
+import { printOrderInvoice } from "../utils/orderInvoicePrint.mjs";
 
 type Props = {
   order: any;
@@ -19,7 +19,7 @@ export function OrderInvoiceActions({
   variant = "flat",
   className = "",
 }: Props) {
-  const [busy, setBusy] = React.useState<"print" | "download" | null>(null);
+  const [busy, setBusy] = React.useState(false);
 
   const opts = React.useMemo(
     () => ({
@@ -32,24 +32,13 @@ export function OrderInvoiceActions({
   );
 
   const onPrint = async () => {
-    setBusy("print");
+    setBusy(true);
     try {
       await printOrderInvoice(order, opts);
     } catch (e: any) {
       alert(e?.message || "Could not open invoice for printing");
     } finally {
-      setBusy(null);
-    }
-  };
-
-  const onDownload = async () => {
-    setBusy("download");
-    try {
-      await downloadOrderInvoice(order, opts);
-    } catch (e: any) {
-      alert(e?.message || "Could not download invoice");
-    } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
@@ -59,21 +48,11 @@ export function OrderInvoiceActions({
         size={size}
         variant={variant}
         color="primary"
-        isLoading={busy === "print"}
-        isDisabled={!!busy}
+        isLoading={busy}
+        isDisabled={busy}
         onPress={onPrint}
       >
         Print
-      </Button>
-      <Button
-        size={size}
-        variant={variant}
-        color="secondary"
-        isLoading={busy === "download"}
-        isDisabled={!!busy}
-        onPress={onDownload}
-      >
-        Download
       </Button>
     </div>
   );

@@ -64,7 +64,9 @@ export const DEFAULT_INVOICE_FORMAT = {
             <th style="padding: 12px; text-align: left; font-size: 12px; font-weight: bold;">ITEM</th>
             <th style="padding: 12px; text-align: left; font-size: 12px; font-weight: bold;">SIZE</th>
             <th style="padding: 12px; text-align: center; font-size: 12px; font-weight: bold;">QUANTITY</th>
-            <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">UNIT PRICE</th>
+            <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">ACTUAL PRICE</th>
+            <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">DISC %</th>
+            <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">DISC PRICE</th>
             <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">TOTAL</th>
           </tr>
         </thead>
@@ -84,6 +86,8 @@ export const DEFAULT_INVOICE_FORMAT = {
             <td style="padding: 12px; font-size: 12px; color: #666;">{{size}}</td>
             <td style="padding: 12px; font-size: 12px; text-align: center;">{{quantity}}</td>
             <td style="padding: 12px; font-size: 12px; text-align: right;">₹{{price}}</td>
+            <td style="padding: 12px; font-size: 12px; text-align: right;">{{discount}}%</td>
+            <td style="padding: 12px; font-size: 12px; text-align: right;">₹{{discountPrice}}</td>
             <td style="padding: 12px; font-size: 12px; text-align: right; font-weight: bold;">₹{{total}}</td>
           </tr>
           {{/each}}
@@ -92,6 +96,14 @@ export const DEFAULT_INVOICE_FORMAT = {
 
       <!-- Summary Section -->
       <div style="margin-top: 30px; padding: 20px; background-color: #f8f9fa; border-radius: 5px;">
+        <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
+          <span style="font-size: 14px; color: #666;">Total Actual Price:</span>
+          <span style="font-size: 14px; font-weight: bold;">{{totalActualPrice}}</span>
+        </div>
+        <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
+          <span style="font-size: 14px; color: #666;">Total Discount Price:</span>
+          <span style="font-size: 14px; font-weight: bold;">{{totalDiscountPrice}}</span>
+        </div>
         <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
           <span style="font-size: 14px; color: #666;">Subtotal:</span>
           <span style="font-size: 14px; font-weight: bold;">₹{{subtotal}}</span>
@@ -192,7 +204,9 @@ export const DEFAULT_INVOICE_FORMAT_SIMPLE = {
             <th style="padding: 12px; text-align: left; font-size: 12px; font-weight: bold;">ITEM</th>
             <th style="padding: 12px; text-align: left; font-size: 12px; font-weight: bold;">SIZE</th>
             <th style="padding: 12px; text-align: center; font-size: 12px; font-weight: bold;">QUANTITY</th>
-            <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">UNIT PRICE</th>
+            <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">ACTUAL PRICE</th>
+            <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">DISC %</th>
+            <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">DISC PRICE</th>
             <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">TOTAL</th>
           </tr>
         </thead>
@@ -203,6 +217,14 @@ export const DEFAULT_INVOICE_FORMAT_SIMPLE = {
 
       <!-- Summary Section -->
       <div style="margin-top: 30px; padding: 20px; background-color: #f8f9fa; border-radius: 5px;">
+        <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
+          <span style="font-size: 14px; color: #666;">Total Actual Price:</span>
+          <span style="font-size: 14px; font-weight: bold;">{{totalActualPrice}}</span>
+        </div>
+        <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
+          <span style="font-size: 14px; color: #666;">Total Discount Price:</span>
+          <span style="font-size: 14px; font-weight: bold;">{{totalDiscountPrice}}</span>
+        </div>
         <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
           <span style="font-size: 14px; color: #666;">Subtotal:</span>
           <span style="font-size: 14px; font-weight: bold;">₹{{subtotal}}</span>

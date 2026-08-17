@@ -6,6 +6,10 @@ import {
   useGetOneDayOrdersQuery,
 } from "../views/OneDayDelivery/Service.mjs";
 import { useAppDispatch } from "../Common/hooks";
+import {
+  useNotificationDedupe,
+  usePollingNewIds,
+} from "./notificationHelpers";
 
 type Options = {
   storeId?: string | null;
@@ -50,11 +54,10 @@ function sameStore(a?: string | null, b?: string | null) {
 export function useOneDayNotifications(opts: Options) {
   const { storeId, employeeId, isAdmin, enabled = true } = opts;
   const socketRef = React.useRef<Socket | null>(null);
-  const lastNotifiedRef = React.useRef<string>("");
-  const knownIdsRef = React.useRef<Set<string> | null>(null);
+  const shouldNotify = useNotificationDedupe();
   const dispatch = useAppDispatch();
 
-  const { data: ordersData } = useGetOneDayOrdersQuery(
+  const { data: ordersData, isSuccess } = useGetOneDayOrdersQuery(
     { storeId, status: undefined, period: undefined },
     {
       skip: !enabled || !storeId,
@@ -72,8 +75,7 @@ export function useOneDayNotifications(opts: Options) {
 
       const orderId = data?.orderId ?? data?.number ?? data?.id ?? "";
       const dedupeKey = `oneday-created:${orderId}`;
-      if (dedupeKey === lastNotifiedRef.current) return;
-      lastNotifiedRef.current = dedupeKey;
+      if (!shouldNotify(dedupeKey)) return;
 
       const msg = data?.message || `New one-day order #${orderId}`.trim();
       toast.info(msg, { autoClose: 8000 });
@@ -86,33 +88,31 @@ export function useOneDayNotifications(opts: Options) {
         // ignore
       }
     },
-    [storeId, isAdmin, dispatch]
+    [storeId, isAdmin, dispatch, shouldNotify]
   );
 
-  React.useEffect(() => {
-    if (!enabled || !storeId) return;
-    const rows: any[] = Array.isArray(ordersData?.data) ? ordersData.data : [];
-    const ids = new Set(rows.map((r) => String(r?.id ?? "")).filter(Boolean));
+  const rows: any[] = Array.isArray(ordersData?.data) ? ordersData.data : [];
 
-    if (knownIdsRef.current == null) {
-      knownIdsRef.current = ids;
-      return;
-    }
-
-    const newIds = [...ids].filter((id) => !knownIdsRef.current!.has(id));
-    knownIdsRef.current = ids;
-    if (newIds.length === 0) return;
-
-    for (const id of newIds) {
-      notifyCreated({
-        orderId: id,
-        storeId,
-        deliveryType: "one_day",
-        message: `New one-day order #${id}`,
-        title: "New one-day order",
-      });
-    }
-  }, [ordersData, enabled, storeId, notifyCreated]);
+  usePollingNewIds({
+    enabled: !!enabled && !!storeId,
+    storeId,
+    isSuccess,
+    rows,
+    onNew: React.useCallback(
+      (newIds: string[]) => {
+        for (const id of newIds) {
+          notifyCreated({
+            orderId: id,
+            storeId,
+            deliveryType: "one_day",
+            message: `New one-day order #${id}`,
+            title: "New one-day order",
+          });
+        }
+      },
+      [notifyCreated, storeId]
+    ),
+  });
 
   React.useEffect(() => {
     if (!enabled) return;

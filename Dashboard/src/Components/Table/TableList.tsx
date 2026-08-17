@@ -39,6 +39,40 @@ interface TableProps {
   excludeStatuses?: string[];
   addButtonLabel?: string;
   onAddClick?: () => void;
+  defaultSortDescriptor?: {
+    column: string;
+    direction: "ascending" | "descending";
+  };
+}
+
+function compareSortValues(first: unknown, second: unknown, column: string) {
+  if (first == null && second == null) return 0;
+  if (first == null) return -1;
+  if (second == null) return 1;
+
+  if (column === "createdAt" || column === "updatedAt") {
+    const firstTime = new Date(String(first)).getTime();
+    const secondTime = new Date(String(second)).getTime();
+    if (!Number.isNaN(firstTime) && !Number.isNaN(secondTime)) {
+      return firstTime - secondTime;
+    }
+  }
+
+  const firstNumber = Number(first);
+  const secondNumber = Number(second);
+  if (
+    !Number.isNaN(firstNumber) &&
+    !Number.isNaN(secondNumber) &&
+    String(first).trim() !== "" &&
+    String(second).trim() !== ""
+  ) {
+    return firstNumber - secondNumber;
+  }
+
+  return String(first).localeCompare(String(second), undefined, {
+    numeric: true,
+    sensitivity: "base",
+  });
 }
 
 export const TableList = (props: TableProps) => {
@@ -53,10 +87,12 @@ export const TableList = (props: TableProps) => {
   );
   const [statusFilter, setStatusFilter] = React.useState<any>(new Set(["all"]));
   const [rowsPerPage, setRowsPerPage] = React.useState(10);
-  const [sortDescriptor, setSortDescriptor] = React.useState<any>({
-    column: "age",
-    direction: "ascending",
-  });
+  const [sortDescriptor, setSortDescriptor] = React.useState<any>(
+    props.defaultSortDescriptor ?? {
+      column: "id",
+      direction: "descending",
+    }
+  );
   const [page, setPage] = React.useState(1);
 
   const hasSearchFilter = Boolean(filterValue);
@@ -224,24 +260,26 @@ export const TableList = (props: TableProps) => {
     return filteredUsers;
   }, [props?.tableItems, filterValue, statusFilter]);
 
-  const pages = Math.ceil(filteredItems.length / rowsPerPage);
+  const sortedFilteredItems = React.useMemo(() => {
+    return [...filteredItems].sort((a, b) => {
+      const cmp = compareSortValues(
+        a[sortDescriptor.column],
+        b[sortDescriptor.column],
+        sortDescriptor.column
+      );
+
+      return sortDescriptor.direction === "descending" ? -cmp : cmp;
+    });
+  }, [sortDescriptor, filteredItems]);
+
+  const pages = Math.ceil(sortedFilteredItems.length / rowsPerPage);
 
   const items = React.useMemo(() => {
     const start = (page - 1) * rowsPerPage;
     const end = start + rowsPerPage;
 
-    return filteredItems.slice(start, end);
-  }, [page, filteredItems, rowsPerPage]);
-
-  const sortedItems = React.useMemo(() => {
-    return [...items].sort((a, b) => {
-      const first = a[sortDescriptor.column];
-      const second = b[sortDescriptor.column];
-      const cmp = first < second ? -1 : first > second ? 1 : 0;
-
-      return sortDescriptor.direction === "descending" ? -cmp : cmp;
-    });
-  }, [sortDescriptor, items]);
+    return sortedFilteredItems.slice(start, end);
+  }, [page, sortedFilteredItems, rowsPerPage]);
 
   const onNextPage = React.useCallback(() => {
     if (page < pages) {
@@ -488,7 +526,7 @@ export const TableList = (props: TableProps) => {
       </TableHeader>
       <TableBody
         emptyContent={"No users found"}
-        items={sortedItems}
+        items={items}
         className="m-0 p-0"
       >
         {(item: any) => (

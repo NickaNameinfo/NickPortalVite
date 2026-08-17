@@ -137,7 +137,8 @@ const BillsList = () => {
     const discountSelected = Array.from(discountFilter)[0] ?? "all";
     const taxSelected = Array.from(taxFilter)[0] ?? "all";
 
-    return billsData.filter((bill: any) => {
+    return billsData
+      .filter((bill: any) => {
       if (!billInDateRange(bill, activeStart, activeEnd)) return false;
 
       if (query) {
@@ -171,7 +172,11 @@ const BillsList = () => {
       if (max != null && !Number.isNaN(max) && total > max) return false;
 
       return true;
-    });
+    })
+      .sort(
+        (a: any, b: any) =>
+          new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
   }, [
     billsData,
     activeStart,
@@ -605,6 +610,7 @@ const BillsList = () => {
               columns={columns}
               tableItems={filteredBillsData}
               isStatusFilter={false}
+              defaultSortDescriptor={{ column: "createdAt", direction: "descending" }}
             />
           </div>
         ) : (

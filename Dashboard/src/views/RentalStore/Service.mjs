@@ -200,3 +200,7 @@ export const {
   useGetRentalReportsQuery,
   useGetRentalAdminReportsQuery,
 } = RentalApi;
+
+// Explicit export so Vite/Rollup can resolve the lazy hook at build time.
+export const useLazyGetRentalSettingsQuery =
+  RentalApi.useLazyGetRentalSettingsQuery;

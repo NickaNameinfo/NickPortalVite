@@ -186,8 +186,11 @@ function getPlanAccess(
   };
 }
 
+const VARIANT_KEY_SEP = "||";
+
 type SizeEntryRow = {
   size: string;
+  color: string;
   legacyKey?: string;
   unitSize: string;
   qty: string;
@@ -200,6 +203,8 @@ type SizeEntryRow = {
 };
 
 type SizeMapValue = {
+  color?: string;
+  size?: string;
   unitSize: string;
   qty: string;
   price: string;
@@ -209,12 +214,46 @@ type SizeMapValue = {
   grandTotal: string;
 };
 
+function makeVariantKey(color: string, size: string): string {
+  const c = String(color || "").trim();
+  const s = String(size || "").trim();
+  return c ? `${c}${VARIANT_KEY_SEP}${s}` : s;
+}
+
+function parseVariantKey(key: string): { color: string; size: string } {
+  const raw = String(key || "").trim();
+  const idx = raw.indexOf(VARIANT_KEY_SEP);
+  if (idx === -1) return { color: "", size: raw };
+  return {
+    color: raw.slice(0, idx).trim(),
+    size: raw.slice(idx + VARIANT_KEY_SEP.length).trim(),
+  };
+}
+
+function getEntryMapKey(entry: Pick<SizeEntryRow, "color" | "size" | "legacyKey">): string {
+  const size = String(entry.size || "").trim();
+  if (size) return makeVariantKey(entry.color || "", size);
+  return String(entry.legacyKey || "").trim();
+}
+
+function variantKeysMatch(
+  aColor: string,
+  aSize: string,
+  bColor: string,
+  bSize: string
+): boolean {
+  return (
+    String(aColor || "").trim().toLowerCase() === String(bColor || "").trim().toLowerCase() &&
+    String(aSize || "").trim().toLowerCase() === String(bSize || "").trim().toLowerCase()
+  );
+}
+
 function buildSizeEntryFromData(
   sizeKey: string,
   data: unknown,
   index: number
-): { size: string; legacyKey: string; value: SizeMapValue } | null {
-  let entryData: Partial<SizeMapValue> & { size?: string; label?: string; name?: string } = {};
+): { size: string; color: string; legacyKey: string; value: SizeMapValue } | null {
+  let entryData: Partial<SizeMapValue> & { label?: string; name?: string } = {};
   if (typeof data === "object" && data !== null) {
     entryData = data as typeof entryData;
   } else {
@@ -222,9 +261,11 @@ function buildSizeEntryFromData(
   }
 
   const legacyKey = String(sizeKey ?? index).trim();
-  // Keep the stored map key as size label so existing products (incl. "0", "1", "10") are unchanged.
+  const parsedKey = parseVariantKey(legacyKey);
+  // Prefer explicit fields; fall back to composite key (color||size) or plain size key.
+  const color = String(entryData.color ?? parsedKey.color ?? "").trim();
   const size = String(
-    entryData.size || entryData.label || entryData.name || legacyKey || ""
+    entryData.size || entryData.label || entryData.name || parsedKey.size || legacyKey || ""
   ).trim();
 
   if (!size && !String(entryData.unitSize ?? "").trim() && !String(entryData.price ?? "").trim()) {
@@ -243,6 +284,8 @@ function buildSizeEntryFromData(
   const total = Number(entryData.total) || discountedPrice * qty;
 
   const value: SizeMapValue = {
+    color,
+    size: size || parsedKey.size || legacyKey,
     unitSize: String(entryData.unitSize ?? ""),
     qty: String(entryData.qty ?? qty),
     price: String(entryData.price ?? ""),
@@ -252,7 +295,7 @@ function buildSizeEntryFromData(
     grandTotal: String(entryData.grandTotal ?? total.toFixed(2)),
   };
 
-  return { size: size || legacyKey, legacyKey, value };
+  return { size: value.size || legacyKey, color, legacyKey, value };
 }
 
 function parseSizeUnitSizeMapForEditor(raw: unknown): {
@@ -282,12 +325,14 @@ function parseSizeUnitSizeMapForEditor(raw: unknown): {
     const data = Array.isArray(parsed) ? row : (row as [string, unknown])[1];
     const built = buildSizeEntryFromData(sizeKey, data, index);
     if (!built) return;
-    const { size, legacyKey, value } = built;
-    if (map[size]) return;
-    map[size] = value;
+    const { size, color, legacyKey, value } = built;
+    const mapKey = makeVariantKey(color, size) || legacyKey;
+    if (map[mapKey]) return;
+    map[mapKey] = value;
     entries.push({
       size,
-      legacyKey,
+      color,
+      legacyKey: mapKey,
       unitSize: value.unitSize,
       qty: value.qty,
       price: value.price,
@@ -295,7 +340,7 @@ function parseSizeUnitSizeMapForEditor(raw: unknown): {
       discountPer: value.discountPer,
       total: value.total,
       grandTotal: value.grandTotal,
-      id: `size-${index}-${size}`,
+      id: `size-${index}-${mapKey}`,
     });
   });
 
@@ -305,8 +350,12 @@ function parseSizeUnitSizeMapForEditor(raw: unknown): {
 function buildSizeMapFromEntries(entries: SizeEntryRow[]): Record<string, SizeMapValue> {
   const map: Record<string, SizeMapValue> = {};
   entries.forEach((entry, index) => {
-    const size = String(entry.size || entry.legacyKey || "").trim() || `size-${index + 1}`;
-    map[size] = {
+    const size = String(entry.size || "").trim() || `size-${index + 1}`;
+    const color = String(entry.color || "").trim();
+    const key = makeVariantKey(color, size);
+    map[key] = {
+      color,
+      size,
       unitSize: entry.unitSize,
       qty: entry.qty || "1",
       price: entry.price,
@@ -362,18 +411,30 @@ const AddProducts = () => {
   const [enableSizeManagement, setEnableSizeManagement] = React.useState<boolean>(false);
   const [sizeUnitSizeMap, setSizeUnitSizeMap] = React.useState<Record<string, SizeMapValue>>({});
   const [sizeEntries, setSizeEntries] = React.useState<SizeEntryRow[]>([]);
+  const [newColor, setNewColor] = React.useState<string>("");
+  const [customColorInput, setCustomColorInput] = React.useState<string>("");
   const [newSize, setNewSize] = React.useState<string>("");
   const [newUnitSize, setNewUnitSize] = React.useState<string>("");
   const [newPrice, setNewPrice] = React.useState<string>("");
   const [newDiscount, setNewDiscount] = React.useState<string>("");
   const [customSizes, setCustomSizes] = React.useState<string[]>([]);
+  const [customColors, setCustomColors] = React.useState<string[]>([]);
   const sizeInputRef = React.useRef<string>(""); // Ref to preserve value during blur
+  const colorInputRef = React.useRef<string>("");
 
   // Base size options for autocomplete
   const baseSizeOptions = React.useMemo(() => [
     "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70", "75", "80", "85", "90", "95",
     "xs", "s", "m", "l", "xl", "2lx", "3lx", "4lx", "5lx", "6lx", "7lx", "8lx", "9lx", "10lx"
   ], []);
+
+  const baseColorOptions = React.useMemo(
+    () => [
+      "Black", "White", "Red", "Blue", "Green", "Yellow", "Pink", "Purple",
+      "Orange", "Brown", "Grey", "Navy", "Maroon", "Beige", "Gold", "Silver",
+    ],
+    []
+  );
 
   // Helper function to check if a size exists (case-insensitive)
   const sizeExists = React.useCallback((size: string, sizeList: string[]) => {
@@ -403,8 +464,53 @@ const AddProducts = () => {
     });
   }, [baseSizeOptions, customSizes, sizeExists]);
 
+  const colorOptions = React.useMemo(() => {
+    const combined = [...baseColorOptions];
+    customColors.forEach((customColor) => {
+      const trimmed = customColor.trim();
+      if (trimmed && !sizeExists(trimmed, baseColorOptions) && !sizeExists(trimmed, combined)) {
+        combined.push(trimmed);
+      }
+    });
+    // Also include colors already used on variants
+    sizeEntries.forEach((entry) => {
+      const trimmed = String(entry.color || "").trim();
+      if (trimmed && !sizeExists(trimmed, combined)) {
+        combined.push(trimmed);
+      }
+    });
+    return combined.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  }, [baseColorOptions, customColors, sizeEntries, sizeExists]);
+
+  const addCustomColor = React.useCallback(() => {
+    const trimmed = String(customColorInput || "").trim();
+    if (!trimmed) {
+      alert("Please enter a custom color name (e.g. Olive, Sky Blue).");
+      return;
+    }
+    if (sizeExists(trimmed, colorOptions)) {
+      setNewColor(trimmed);
+      colorInputRef.current = trimmed;
+      setCustomColorInput("");
+      return;
+    }
+    setCustomColors((prev) =>
+      sizeExists(trimmed, prev) ? prev : [...prev, trimmed]
+    );
+    setNewColor(trimmed);
+    colorInputRef.current = trimmed;
+    setCustomColorInput("");
+  }, [customColorInput, colorOptions, sizeExists]);
+
+  const selectColorOption = React.useCallback((color: string) => {
+    const next = newColor.trim().toLowerCase() === color.trim().toLowerCase() ? "" : color;
+    setNewColor(next);
+    colorInputRef.current = next;
+  }, [newColor]);
+
   const addSizeEntry = React.useCallback(() => {
     const trimmedSize = String(sizeInputRef.current || newSize || "").trim();
+    const trimmedColor = String(colorInputRef.current || newColor || "").trim();
     if (!trimmedSize) {
       alert("Please enter a size (e.g. S, M, L, 10, 750ml).");
       return;
@@ -417,8 +523,13 @@ const AddProducts = () => {
       alert("Please enter price.");
       return;
     }
-    if (sizeEntries.some((entry) => entry.size.toLowerCase() === trimmedSize.toLowerCase())) {
-      alert(`Size "${trimmedSize}" already exists. Edit it in the table or choose another size.`);
+    if (
+      sizeEntries.some((entry) =>
+        variantKeysMatch(entry.color, entry.size, trimmedColor, trimmedSize)
+      )
+    ) {
+      const label = trimmedColor ? `${trimmedColor} / ${trimmedSize}` : trimmedSize;
+      alert(`Variant "${label}" already exists. Edit it in the table or choose another color/size.`);
       return;
     }
 
@@ -430,6 +541,15 @@ const AddProducts = () => {
         sizeExists(trimmedSize, prev) ? prev : [...prev, trimmedSize]
       );
     }
+    if (
+      trimmedColor &&
+      !sizeExists(trimmedColor, baseColorOptions) &&
+      !sizeExists(trimmedColor, customColors)
+    ) {
+      setCustomColors((prev) =>
+        sizeExists(trimmedColor, prev) ? prev : [...prev, trimmedColor]
+      );
+    }
 
     const price = Number(newPrice) || 0;
     const discount = Number(newDiscount) || 0;
@@ -437,9 +557,12 @@ const AddProducts = () => {
     const discountedPrice = price - discountAmount;
     const qty = 1;
     const total = discountedPrice * qty;
+    const mapKey = makeVariantKey(trimmedColor, trimmedSize);
 
     const newEntry: SizeEntryRow = {
       size: trimmedSize,
+      color: trimmedColor,
+      legacyKey: mapKey,
       unitSize: newUnitSize.trim(),
       qty: "1",
       price: newPrice.trim(),
@@ -453,7 +576,9 @@ const AddProducts = () => {
     setSizeEntries((prev) => [...prev, newEntry]);
     setSizeUnitSizeMap((prev) => ({
       ...prev,
-      [trimmedSize]: {
+      [mapKey]: {
+        color: trimmedColor,
+        size: trimmedSize,
         unitSize: newEntry.unitSize,
         qty: newEntry.qty,
         price: newEntry.price,
@@ -464,51 +589,139 @@ const AddProducts = () => {
       },
     }));
 
+    setNewColor("");
     setNewSize("");
     setNewUnitSize("");
     setNewPrice("");
     setNewDiscount("");
     sizeInputRef.current = "";
+    colorInputRef.current = "";
   }, [
+    newColor,
     newSize,
     newUnitSize,
     newPrice,
     newDiscount,
     sizeEntries,
     baseSizeOptions,
+    baseColorOptions,
     customSizes,
+    customColors,
     sizeExists,
   ]);
 
   const updateSizeEntrySize = React.useCallback(
     (entryId: string, oldSize: string, nextSizeRaw: string) => {
       const nextSize = nextSizeRaw.trim();
-      if (!nextSize || nextSize.toLowerCase() === oldSize.toLowerCase()) return;
+      const entry = sizeEntries.find((e) => e.id === entryId);
+      if (!entry || !nextSize || nextSize.toLowerCase() === oldSize.toLowerCase()) return;
       if (
         sizeEntries.some(
-          (e) => e.id !== entryId && e.size.toLowerCase() === nextSize.toLowerCase()
+          (e) =>
+            e.id !== entryId &&
+            variantKeysMatch(e.color, e.size, entry.color, nextSize)
         )
       ) {
-        alert(`Size "${nextSize}" already exists.`);
+        const label = entry.color ? `${entry.color} / ${nextSize}` : nextSize;
+        alert(`Variant "${label}" already exists.`);
         return;
       }
 
+      const oldKey = getEntryMapKey(entry);
+      const nextKey = makeVariantKey(entry.color, nextSize);
+
       setSizeUnitSizeMap((prev) => {
         const next = { ...prev };
-        const data = next[oldSize];
+        const data = next[oldKey] || next[oldSize];
         if (data) {
-          delete next[oldSize];
-          next[nextSize] = data;
+          delete next[oldKey];
+          if (oldKey !== oldSize) delete next[oldSize];
+          next[nextKey] = { ...data, color: entry.color || "", size: nextSize };
         }
         return next;
       });
       setSizeEntries((prev) =>
         prev.map((e) =>
-          e.id === entryId ? { ...e, size: nextSize, legacyKey: nextSize } : e
+          e.id === entryId ? { ...e, size: nextSize, legacyKey: nextKey } : e
         )
       );
     },
     [sizeEntries]
+  );
+
+  const updateSizeEntryColor = React.useCallback(
+    (entryId: string, nextColorRaw: string) => {
+      const nextColor = nextColorRaw.trim();
+      const entry = sizeEntries.find((e) => e.id === entryId);
+      if (!entry) return;
+      if (String(entry.color || "").trim().toLowerCase() === nextColor.toLowerCase()) return;
+      if (
+        sizeEntries.some(
+          (e) =>
+            e.id !== entryId &&
+            variantKeysMatch(e.color, e.size, nextColor, entry.size)
+        )
+      ) {
+        const label = nextColor ? `${nextColor} / ${entry.size}` : entry.size;
+        alert(`Variant "${label}" already exists.`);
+        return;
+      }
+
+      const oldKey = getEntryMapKey(entry);
+      const nextKey = makeVariantKey(nextColor, entry.size);
+
+      setSizeUnitSizeMap((prev) => {
+        const next = { ...prev };
+        const data = next[oldKey] || next[entry.legacyKey || ""] || next[entry.size];
+        if (data) {
+          delete next[oldKey];
+          if (entry.legacyKey && entry.legacyKey !== oldKey) delete next[entry.legacyKey];
+          next[nextKey] = { ...data, color: nextColor, size: entry.size };
+        }
+        return next;
+      });
+      setSizeEntries((prev) =>
+        prev.map((e) =>
+          e.id === entryId ? { ...e, color: nextColor, legacyKey: nextKey } : e
+        )
+      );
+      if (
+        nextColor &&
+        !sizeExists(nextColor, baseColorOptions) &&
+        !sizeExists(nextColor, customColors)
+      ) {
+        setCustomColors((prev) =>
+          sizeExists(nextColor, prev) ? prev : [...prev, nextColor]
+        );
+      }
+    },
+    [sizeEntries, baseColorOptions, customColors, sizeExists]
+  );
+
+  const patchSizeMapEntry = React.useCallback(
+    (entry: SizeEntryRow, patch: Partial<SizeMapValue>) => {
+      const key = getEntryMapKey(entry);
+      setSizeUnitSizeMap((prev) => ({
+        ...prev,
+        [key]: {
+          ...(prev[key] || {
+            color: entry.color || "",
+            size: entry.size,
+            unitSize: entry.unitSize,
+            qty: entry.qty,
+            price: entry.price,
+            discount: entry.discount,
+            discountPer: entry.discountPer,
+            total: entry.total,
+            grandTotal: entry.grandTotal,
+          }),
+          color: entry.color || "",
+          size: entry.size,
+          ...patch,
+        },
+      }));
+    },
+    []
   );
 
   const [addProducts] = useAddProductMutation();
@@ -707,9 +920,11 @@ const AddProducts = () => {
                 if (!built) {
                   return null;
                 }
+                const mapKey = makeVariantKey(built.color, built.size) || built.legacyKey;
                 return {
                   size: built.size,
-                  legacyKey: built.legacyKey,
+                  color: built.color,
+                  legacyKey: mapKey,
                   unitSize: built.value.unitSize,
                   qty: built.value.qty,
                   price: built.value.price,
@@ -717,7 +932,7 @@ const AddProducts = () => {
                   discountPer: built.value.discountPer,
                   total: built.value.total,
                   grandTotal: built.value.grandTotal,
-                  id: `size-${index}-${built.size}`,
+                  id: `size-${index}-${mapKey}`,
                 };
               }).filter(Boolean) as SizeEntryRow[];
               map = buildSizeMapFromEntries(entries);
@@ -736,6 +951,18 @@ const AddProducts = () => {
             recoveredSizes.forEach((s) => {
               if (s && !sizeExists(s, baseSizeOptions) && !sizeExists(s, next)) {
                 next.push(s);
+              }
+            });
+            return next;
+          });
+          const recoveredColors = entries
+            .map((e) => String(e.color || "").trim())
+            .filter(Boolean);
+          setCustomColors((prev) => {
+            const next = [...prev];
+            recoveredColors.forEach((c) => {
+              if (c && !sizeExists(c, baseColorOptions) && !sizeExists(c, next)) {
+                next.push(c);
               }
             });
             return next;
@@ -1041,6 +1268,7 @@ const AddProducts = () => {
     const useSizeEntries = enableSizeManagement && sizeEntries.length > 0;
     const entriesToPrint = useSizeEntries ? sizeEntries : [{
       size: productData.data.size || "N/A",
+      color: productData.data.color || "",
       price: productData.data.price || productData.data.total || "0",
       unitSize: productData.data.unitSize || String(count),
       id: productIdStr
@@ -1259,9 +1487,13 @@ const AddProducts = () => {
       entriesToPrint.forEach((entry) => {
         const unitSizeCount = Number(entry.unitSize) || 1;
         const labelsPerSize = count * unitSizeCount; // Count input * unitSize = total labels for this size
+        const color = String((entry as SizeEntryRow).color || "").trim();
+        const sizeLabel = color
+          ? `${color.toUpperCase()}/${entry.size.toUpperCase()}`
+          : entry.size.toUpperCase();
         for (let j = 0; j < labelsPerSize; j++) {
           labelsToGenerate.push({
-            size: entry.size.toUpperCase(),
+            size: sizeLabel,
             price: entry.price,
             unitSize: entry.unitSize,
             productId: productIdStr
@@ -2016,7 +2248,7 @@ const AddProducts = () => {
 
                 <FormSection
                   title="Sizes & pricing"
-                  description="Manage variants by size or set a single price and stock count."
+                  description="Manage variants by color and size, or set a single price and stock count."
                 >
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="md:col-span-2">
@@ -2029,10 +2261,14 @@ const AddProducts = () => {
                             // Clear size entries when disabled
                             setSizeEntries([]);
                             setSizeUnitSizeMap({});
+                            setNewColor("");
+                            setCustomColorInput("");
                             setNewSize("");
                             setNewUnitSize("");
                             setNewPrice("");
                             setNewDiscount("");
+                            colorInputRef.current = "";
+                            sizeInputRef.current = "";
                           }
                         }}
                       >
@@ -2042,9 +2278,80 @@ const AddProducts = () => {
 
                     {enableSizeManagement ? (
                       <div className="mb-4">
-                        <h4 className="text-sm font-semibold mb-2">Size, Unit Size & Price Management</h4>
+                        <h4 className="text-sm font-semibold mb-2">Color, Size, Unit Size & Price Management</h4>
 
-                        <div className="flex gap-2 mb-3">
+                        <div className="mb-3 p-3 rounded-lg border border-default-200 bg-default-50">
+                          <div className="flex items-center justify-between gap-2 mb-2">
+                            <p className="text-sm font-medium">
+                              Select color{" "}
+                              <span className="text-default-400 font-normal">(optional)</span>
+                            </p>
+                            {newColor ? (
+                              <Chip
+                                size="sm"
+                                color="primary"
+                                variant="flat"
+                                onClose={() => {
+                                  setNewColor("");
+                                  colorInputRef.current = "";
+                                }}
+                              >
+                                Selected: {newColor}
+                              </Chip>
+                            ) : null}
+                          </div>
+                          <div className="flex flex-wrap gap-2 mb-3">
+                            {colorOptions.map((color) => {
+                              const isSelected =
+                                newColor.trim().toLowerCase() === color.trim().toLowerCase();
+                              return (
+                                <Chip
+                                  key={color}
+                                  size="sm"
+                                  variant={isSelected ? "solid" : "bordered"}
+                                  color={isSelected ? "primary" : "default"}
+                                  className="cursor-pointer"
+                                  onClick={() => selectColorOption(color)}
+                                >
+                                  {color}
+                                </Chip>
+                              );
+                            })}
+                          </div>
+                          <div className="flex flex-wrap gap-2 items-end">
+                            <Input
+                              label="Add custom color"
+                              variant="bordered"
+                              size="sm"
+                              value={customColorInput}
+                              onChange={(e) => setCustomColorInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  addCustomColor();
+                                }
+                              }}
+                              placeholder="Type any color (Olive, Sky Blue…)"
+                              className="flex-1 min-w-[180px]"
+                            />
+                            <Button
+                              color="secondary"
+                              variant="flat"
+                              size="lg"
+                              onClick={addCustomColor}
+                              isDisabled={!customColorInput.trim()}
+                            >
+                              Add Color
+                            </Button>
+                          </div>
+                          <datalist id="color-suggestions-list">
+                            {colorOptions.map((color) => (
+                              <option key={color} value={color} />
+                            ))}
+                          </datalist>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2 mb-3">
                           <Input
                             label="Select Size"
                             variant="bordered"
@@ -2062,7 +2369,7 @@ const AddProducts = () => {
                               }
                             }}
                             placeholder="Type size (S, M, L, 10…) — not unit size"
-                            className="flex-1"
+                            className="flex-1 min-w-[140px]"
                             list="size-suggestions-list"
                           />
                           <datalist id="size-suggestions-list">
@@ -2077,7 +2384,7 @@ const AddProducts = () => {
                             onChange={(e) => setNewUnitSize(e.target.value)}
                             placeholder="Enter unit size"
                             size="sm"
-                            className="flex-1"
+                            className="flex-1 min-w-[100px]"
                           />
                           <Input
                             type="number"
@@ -2086,7 +2393,7 @@ const AddProducts = () => {
                             onChange={(e) => setNewPrice(e.target.value)}
                             placeholder="Enter price"
                             size="sm"
-                            className="flex-1"
+                            className="flex-1 min-w-[100px]"
                             startContent={
                               <div className="pointer-events-none flex items-center">
                                 <span className="text-default-400 text-small">₹</span>
@@ -2107,6 +2414,7 @@ const AddProducts = () => {
                           <div className="mt-4 overflow-x-auto">
                             <Table aria-label="Size entries table" removeWrapper>
                               <TableHeader>
+                                <TableColumn>COLOR</TableColumn>
                                 <TableColumn>SIZE</TableColumn>
                                 <TableColumn>UNIT SIZE</TableColumn>
                                 <TableColumn>QUANTITY</TableColumn>
@@ -2126,14 +2434,29 @@ const AddProducts = () => {
                                   const discountedPrice = price - discountAmount;
                                   const qty = Number(entry.qty || entry.unitSize) || 0;
                                   const total = discountedPrice * qty;
+                                  const mapKey = getEntryMapKey(entry);
 
                                   return (
                                     <TableRow key={entry.id}>
                                       <TableCell>
                                         <Input
                                           type="text"
+                                          defaultValue={entry.color}
+                                          key={`${entry.id}-color-${entry.color}`}
+                                          onBlur={(e) =>
+                                            updateSizeEntryColor(entry.id, e.target.value)
+                                          }
+                                          size="sm"
+                                          className="w-28"
+                                          placeholder="Custom color"
+                                          list="color-suggestions-list"
+                                        />
+                                      </TableCell>
+                                      <TableCell>
+                                        <Input
+                                          type="text"
                                           defaultValue={entry.size}
-                                          key={`${entry.id}-${entry.size}`}
+                                          key={`${entry.id}-size-${entry.size}`}
                                           onBlur={(e) =>
                                             updateSizeEntrySize(entry.id, entry.size, e.target.value)
                                           }
@@ -2155,15 +2478,11 @@ const AddProducts = () => {
                                                 : e
                                             );
                                             setSizeEntries(updated);
-                                            setSizeUnitSizeMap(prev => ({
-                                              ...prev,
-                                              [entry.size]: {
-                                                ...prev[entry.size],
-                                                unitSize: newUnitSize,
-                                                total: String((discountedPrice * Number(entry.qty || newUnitSize)).toFixed(2)),
-                                                grandTotal: String((discountedPrice * Number(entry.qty || newUnitSize)).toFixed(2))
-                                              }
-                                            }));
+                                            patchSizeMapEntry(entry, {
+                                              unitSize: newUnitSize,
+                                              total: String((discountedPrice * Number(entry.qty || newUnitSize)).toFixed(2)),
+                                              grandTotal: String((discountedPrice * Number(entry.qty || newUnitSize)).toFixed(2)),
+                                            });
                                           }}
                                           size="sm"
                                           className="w-20"
@@ -2181,15 +2500,11 @@ const AddProducts = () => {
                                                 : e
                                             );
                                             setSizeEntries(updated);
-                                            setSizeUnitSizeMap(prev => ({
-                                              ...prev,
-                                              [entry.size]: {
-                                                ...prev[entry.size],
-                                                qty: newQty,
-                                                total: String((discountedPrice * Number(newQty)).toFixed(2)),
-                                                grandTotal: String((discountedPrice * Number(newQty)).toFixed(2))
-                                              }
-                                            }));
+                                            patchSizeMapEntry(entry, {
+                                              qty: newQty,
+                                              total: String((discountedPrice * Number(newQty)).toFixed(2)),
+                                              grandTotal: String((discountedPrice * Number(newQty)).toFixed(2)),
+                                            });
                                           }}
                                           size="sm"
                                           className="w-20"
@@ -2214,16 +2529,12 @@ const AddProducts = () => {
                                                 : e
                                             );
                                             setSizeEntries(updated);
-                                            setSizeUnitSizeMap(prev => ({
-                                              ...prev,
-                                              [entry.size]: {
-                                                ...prev[entry.size],
-                                                price: String(newPrice),
-                                                discountPer: String(discountAmount.toFixed(2)),
-                                                total: String(total.toFixed(2)),
-                                                grandTotal: String(total.toFixed(2))
-                                              }
-                                            }));
+                                            patchSizeMapEntry(entry, {
+                                              price: String(newPrice),
+                                              discountPer: String(discountAmount.toFixed(2)),
+                                              total: String(total.toFixed(2)),
+                                              grandTotal: String(total.toFixed(2)),
+                                            });
                                           }}
                                           size="sm"
                                           className="w-24"
@@ -2248,16 +2559,12 @@ const AddProducts = () => {
                                                 : e
                                             );
                                             setSizeEntries(updated);
-                                            setSizeUnitSizeMap(prev => ({
-                                              ...prev,
-                                              [entry.size]: {
-                                                ...prev[entry.size],
-                                                discount: String(newDiscount),
-                                                discountPer: String(discountAmount.toFixed(2)),
-                                                total: String(total.toFixed(2)),
-                                                grandTotal: String(total.toFixed(2))
-                                              }
-                                            }));
+                                            patchSizeMapEntry(entry, {
+                                              discount: String(newDiscount),
+                                              discountPer: String(discountAmount.toFixed(2)),
+                                              total: String(total.toFixed(2)),
+                                              grandTotal: String(total.toFixed(2)),
+                                            });
                                           }}
                                           size="sm"
                                           className="w-20"
@@ -2280,9 +2587,11 @@ const AddProducts = () => {
                                           onClick={() => {
                                             const updated = sizeEntries.filter(e => e.id !== entry.id);
                                             setSizeEntries(updated);
-                                            // Update map
                                             const updatedMap = { ...sizeUnitSizeMap };
-                                            delete updatedMap[entry.size];
+                                            delete updatedMap[mapKey];
+                                            if (entry.legacyKey && entry.legacyKey !== mapKey) {
+                                              delete updatedMap[entry.legacyKey];
+                                            }
                                             setSizeUnitSizeMap(updatedMap);
                                           }}
                                         >
@@ -2993,8 +3302,10 @@ const BarcodePreview = ({ productData, storeData, sizeEntry }: { productData: an
   const productName = productData?.name || "Product";
   // Use sizeEntry data if available, otherwise use productData
   const productMRP = sizeEntry?.price || productData?.price || productData?.total || "0";
-  const productSize = sizeEntry?.size ? sizeEntry.size.toUpperCase() : (productData?.size || "N/A");
-  const productColor = productData?.color || "N/A";
+  const sizeLabel = sizeEntry?.size ? String(sizeEntry.size).toUpperCase() : (productData?.size || "N/A");
+  const colorFromEntry = String(sizeEntry?.color || "").trim();
+  const productSize = colorFromEntry ? `${colorFromEntry.toUpperCase()}/${sizeLabel}` : sizeLabel;
+  const productColor = colorFromEntry || productData?.color || "N/A";
   const unitSize = sizeEntry?.unitSize || productData?.unitSize || "0";
   const currentStoreName = storeData?.storeName || storeData?.storename || "STORE";
   

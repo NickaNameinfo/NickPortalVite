@@ -21,12 +21,14 @@ function resolveProductRow(item: any) {
   const product = item?.product ?? item;
   const productId = product?.id ?? item?.productId ?? item?.id;
   const stock = Number(item?.unitSize ?? product?.unitSize ?? 0);
+  const createdAt = product?.createdAt ?? item?.createdAt ?? null;
   return {
     ...item,
     product,
     productId,
     productSku: product?.productSku ?? item?.productSku ?? "",
     unitSize: Number.isFinite(stock) ? stock : 0,
+    createdAt,
   };
 }
 
@@ -283,7 +285,10 @@ const ProductsList = () => {
       });
     }
 
-    return items;
+    return items.sort(
+      (a, b) =>
+        new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    );
   }, [normalizedItems, stockFilter, productCodeFilter, productCodeTypeFilter]);
 
   const renderCell = React.useCallback(
@@ -498,6 +503,7 @@ const ProductsList = () => {
           selectionMode="multiple"
           selectedKeys={selectedKeys}
           onSelectionChange={setSelectedKeys}
+          defaultSortDescriptor={{ column: "createdAt", direction: "descending" }}
         />
         </div>
         ) : (

@@ -45,6 +45,7 @@ import { useGetCategoriesQuery } from "../Categories/Service.mjs";
 import { useGetVendorsProductByIdQuery } from "../VendorProducts/Service.mjs";
 import { useGetProductsQuery, useAddProductMutation, useUpdateProductMutation } from "../Products/Service.mjs";
 import CategoryModal from "../../Components/CategoryModal";
+import { upgradeInvoiceFormatHtml, invoiceFormatNeedsUpgrade } from "../../utils/billingProductHelpers";
 
 const InvoiceFormats = () => {
   const currentRole = getCookie("role");
@@ -203,9 +204,9 @@ const InvoiceFormats = () => {
       setSelectedFormatId(format.id);
       setValue("name", format.name || "");
       setValue("description", format.description || "");
-      setValue("template", format.template || "");
-      setValue("headerTemplate", format.headerTemplate || "");
-      setValue("footerTemplate", format.footerTemplate || "");
+      setValue("template", upgradeInvoiceFormatHtml(format.template || ""));
+      setValue("headerTemplate", upgradeInvoiceFormatHtml(format.headerTemplate || ""));
+      setValue("footerTemplate", upgradeInvoiceFormatHtml(format.footerTemplate || ""));
       setValue("isDefault", format.isDefault || false);
     } else {
       setIsEditMode(false);
@@ -221,9 +222,9 @@ const InvoiceFormats = () => {
       const formatData = {
         name: data.name,
         description: data.description || "",
-        template: data.template || "",
-        headerTemplate: data.headerTemplate || "",
-        footerTemplate: data.footerTemplate || "",
+        template: upgradeInvoiceFormatHtml(data.template || ""),
+        headerTemplate: upgradeInvoiceFormatHtml(data.headerTemplate || ""),
+        footerTemplate: upgradeInvoiceFormatHtml(data.footerTemplate || ""),
         isDefault: data.isDefault || false,
       };
 
@@ -247,6 +248,51 @@ const InvoiceFormats = () => {
       alert("Failed to save invoice format. Please try again.");
     }
   };
+
+  const [isUpgradingFormats, setIsUpgradingFormats] = React.useState(false);
+  const upgradedFormatsRef = React.useRef(false);
+
+  const upgradeAllFormats = React.useCallback(async (silent = false) => {
+    const formats = formatsData?.data || [];
+    const needingUpgrade = formats.filter((format: any) => invoiceFormatNeedsUpgrade(format));
+    if (!needingUpgrade.length) {
+      if (!silent) alert("Default and custom invoice formats are already up to date.");
+      return;
+    }
+
+    setIsUpgradingFormats(true);
+    try {
+      await Promise.all(
+        needingUpgrade.map((format: any) =>
+          updateFormat({
+            id: format.id,
+            name: format.name,
+            description: format.description || "",
+            template: upgradeInvoiceFormatHtml(format.template || ""),
+            headerTemplate: upgradeInvoiceFormatHtml(format.headerTemplate || ""),
+            footerTemplate: upgradeInvoiceFormatHtml(format.footerTemplate || ""),
+            isDefault: format.isDefault || false,
+          }).unwrap()
+        )
+      );
+      await refetchFormats();
+      if (!silent) {
+        alert(`Updated ${needingUpgrade.length} invoice format(s), including default and custom.`);
+      }
+    } catch (error) {
+      console.error("Error upgrading invoice formats:", error);
+      if (!silent) alert("Failed to update invoice formats. Please try again.");
+    } finally {
+      setIsUpgradingFormats(false);
+    }
+  }, [formatsData, updateFormat, refetchFormats]);
+
+  React.useEffect(() => {
+    if (!formatsData?.data?.length || upgradedFormatsRef.current) return;
+    if (!formatsData.data.some((format: any) => invoiceFormatNeedsUpgrade(format))) return;
+    upgradedFormatsRef.current = true;
+    upgradeAllFormats(true);
+  }, [formatsData, upgradeAllFormats]);
 
   // Handle delete format
   const handleDelete = async (id: string) => {
@@ -468,8 +514,8 @@ const InvoiceFormats = () => {
   table { width: 100%; border-collapse: collapse; table-layout: fixed; }
   th, td { border: 1px solid #000; padding: 3px; vertical-align: top; word-wrap: break-word; }
   .address-table td { font-size: 8.5px; height: 100px; }
-  .product-table th { background: #f2f2f2; font-size: 8px; }
-  .product-table td { text-align: center; }
+  .product-table th { background: #f2f2f2; font-size: 14px; }
+  .product-table td { text-align: center; font-size: 14px; }
   .text-left { text-align: left !important; }
   .text-right { text-align: right !important; }
   .footer-grid { display: flex; border-left: 1px solid #000; border-right: 1px solid #000; border-bottom: 1px solid #000; }
@@ -516,7 +562,9 @@ const InvoiceFormats = () => {
         <th>HSN/SAC</th>
         <th>UOM</th>
         <th>Qty</th>
-        <th>Rate</th>
+        <th>Actual Price</th>
+        <th>Disc %</th>
+        <th>Disc Price</th>
         <th>Amt</th>
         <th>CGST%</th>
         <th>CGST</th>
@@ -526,7 +574,7 @@ const InvoiceFormats = () => {
       </tr>
     </thead>
     <tbody>
-      {{products}}
+      {{productRows}}
     </tbody>
   </table>
 
@@ -554,6 +602,8 @@ const InvoiceFormats = () => {
     </div>
     <div class="total-box">
       <table class="nested-table">
+        <tr><td>Total Actual Price</td><td class="text-right">{{totalActualPrice}}</td></tr>
+        <tr><td>Total Discount Price</td><td class="text-right">{{totalDiscountPrice}}</td></tr>
         <tr><td>Taxable Amount</td><td class="text-right">{{taxableAmount}}</td></tr>
         <tr><td>CGST :</td><td class="text-right">{{totalCGST}}</td></tr>
         <tr><td>SGST :</td><td class="text-right">{{totalSGST}}</td></tr>
@@ -650,7 +700,9 @@ const InvoiceFormats = () => {
         <th style="padding: 12px; text-align: left; font-size: 12px; font-weight: bold;">ITEM</th>
         <th style="padding: 12px; text-align: left; font-size: 12px; font-weight: bold;">SIZE</th>
         <th style="padding: 12px; text-align: center; font-size: 12px; font-weight: bold;">QUANTITY</th>
-        <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">UNIT PRICE</th>
+        <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">ACTUAL PRICE</th>
+        <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">DISC %</th>
+        <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">DISC PRICE</th>
         <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">TOTAL</th>
       </tr>
     </thead>
@@ -661,6 +713,14 @@ const InvoiceFormats = () => {
 
   <!-- Summary Section -->
   <div style="margin-top: 30px; padding: 20px; background-color: #f8f9fa; border-radius: 5px;">
+    <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
+      <span style="font-size: 14px; color: #666;">Total Actual Price:</span>
+      <span style="font-size: 14px; font-weight: bold;">{{totalActualPrice}}</span>
+    </div>
+    <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
+      <span style="font-size: 14px; color: #666;">Total Discount Price:</span>
+      <span style="font-size: 14px; font-weight: bold;">{{totalDiscountPrice}}</span>
+    </div>
     <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
       <span style="font-size: 14px; color: #666;">Subtotal:</span>
       <span style="font-size: 14px; font-weight: bold;">₹{{subtotal}}</span>
@@ -692,6 +752,14 @@ const InvoiceFormats = () => {
                       }}
                     >
                       Use Default Template
+                    </Button>
+                    <Button
+                      color="secondary"
+                      variant="flat"
+                      isLoading={isUpgradingFormats}
+                      onPress={() => upgradeAllFormats(false)}
+                    >
+                      Update Default & Custom Formats
                     </Button>
                     <Button color="primary" onPress={() => handleOpenModal()}>
                       + Create New Format

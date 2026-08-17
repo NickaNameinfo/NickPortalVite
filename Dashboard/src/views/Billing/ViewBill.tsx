@@ -29,6 +29,16 @@ import { useGetStoresByIDQuery } from "../Store/Service.mjs";
 import { useGetInvoiceFormatByIdQuery } from "../InvoiceFormats/Service.mjs";
 import { useGetClientsQuery } from "../Inventory/Service.mjs";
 import { Select, SelectItem } from "@nextui-org/react";
+import {
+  buildGstProductRowHtml,
+  buildGstProductTableHtml,
+  patchProductTableHeaders,
+  productTableIncludesGstSplit,
+  replaceInvoiceProductTable,
+  resolveProductLinePricing,
+  sumProductLinePricing,
+  patchInvoiceTotalsTable,
+} from "../../utils/billingProductHelpers";
 
 // Sample bill data for testing
 const sampleBillData = {
@@ -290,6 +300,7 @@ const ViewBill = () => {
       const productsHash = JSON.stringify(editedData.products.map((p: any) => ({
         quantity: p.quantity || 0,
         price: p.price || p.rate || 0,
+        discount: p.discount ?? p.discountPercent ?? 0,
         gstRate: p.gstRate || p.gstPercent || 0,
         name: p.name || p.productName || '',
       })));
@@ -564,10 +575,14 @@ const ViewBill = () => {
 
         // Products - send as array (backend handles conversion to JSON)
         products: Array.isArray(editedData.products) 
-          ? editedData.products.map((p: any) => ({
+          ? editedData.products.map((p: any) => {
+              const line = resolveProductLinePricing(p);
+              return {
               quantity: p.quantity || 0,
               price: p.price || p.rate || 0,
-              total: p.total || (p.quantity || 0) * (p.price || p.rate || 0),
+              discount: p.discount ?? p.discountPercent ?? 0,
+              discountPercent: p.discount ?? p.discountPercent ?? 0,
+              total: p.total || line.amount,
               size: p.size || "",
               weight: p.weight || "",
               name: p.name || p.productName || "",
@@ -576,7 +591,8 @@ const ViewBill = () => {
               uom: p.uom || p.unit || "NOS",
               gstRate: p.gstRate || p.gstPercent || 0,
               gstPercent: p.gstRate || p.gstPercent || 0,
-            }))
+            };
+            })
           : (editedData.products || []),
         
         // Financial information - camelCase format, send as strings (backend converts to decimals)
@@ -978,17 +994,8 @@ const ViewBill = () => {
     let totalSGST = 0;
 
     products.forEach((product: any) => {
-      const quantity = Number(product.quantity || 0);
-      // Use rate field if available, otherwise use price - always calculate from unit rate
-      const unitRate = Number(product.rate || product.price || 0);
-      // Always calculate amount from rate × quantity to ensure accuracy
-      const amount = unitRate * quantity;
-      const gstRate = Number(product.gstRate || product.gstPercent || 0);
-      const cgstPercent = gstRate / 2;
-      const sgstPercent = gstRate / 2;
-      const cgst = (amount * cgstPercent) / 100;
-      const sgst = (amount * sgstPercent) / 100;
-      const net = amount + cgst + sgst;
+      const line = resolveProductLinePricing(product);
+      const gstRate = line.gstRate;
 
       // Round to nearest GST rate (0, 5, 12, 18, 28)
       const roundedRate = gstRates.reduce((prev, curr) =>
@@ -996,15 +1003,15 @@ const ViewBill = () => {
       );
 
       if (breakdownByRate[roundedRate]) {
-        breakdownByRate[roundedRate].sales += amount;
-        breakdownByRate[roundedRate].cgst += cgst;
-        breakdownByRate[roundedRate].sgst += sgst;
-        breakdownByRate[roundedRate].total += net;
+        breakdownByRate[roundedRate].sales += line.amount;
+        breakdownByRate[roundedRate].cgst += line.cgst;
+        breakdownByRate[roundedRate].sgst += line.sgst;
+        breakdownByRate[roundedRate].total += line.net;
       }
 
-      totalTaxableAmount += amount;
-      totalCGST += cgst;
-      totalSGST += sgst;
+      totalTaxableAmount += line.amount;
+      totalCGST += line.cgst;
+      totalSGST += line.sgst;
     });
 
     const totalTax = totalCGST + totalSGST;
@@ -1023,14 +1030,23 @@ const ViewBill = () => {
   const handleProductSave = (productData: any) => {
     if (!editedData) return;
 
+    const line = resolveProductLinePricing(productData);
+    const normalizedProduct = {
+      ...productData,
+      total: line.amount,
+    };
+
     let updatedProducts;
     if (editingProductIndex !== null) {
       // Editing existing product
       updatedProducts = [...editedData.products];
-      updatedProducts[editingProductIndex] = { ...updatedProducts[editingProductIndex], ...productData };
+      updatedProducts[editingProductIndex] = {
+        ...updatedProducts[editingProductIndex],
+        ...normalizedProduct,
+      };
     } else {
       // Adding new product
-      updatedProducts = [...(editedData.products || []), productData];
+      updatedProducts = [...(editedData.products || []), normalizedProduct];
     }
 
     // Automatically recalculate GST breakdown
@@ -1049,6 +1065,7 @@ const ViewBill = () => {
     lastProductsHash.current = JSON.stringify(updatedProducts.map((p: any) => ({
       quantity: p.quantity || 0,
       price: p.price || p.rate || 0,
+      discount: p.discount ?? p.discountPercent ?? 0,
       gstRate: p.gstRate || p.gstPercent || 0,
       name: p.name || p.productName || '',
     })));
@@ -1108,9 +1125,9 @@ const ViewBill = () => {
       hasFooterTemplate: !!invoiceFormat.footerTemplate,
     });
 
-    const template = invoiceFormat.template || "";
-    const headerTemplate = invoiceFormat.headerTemplate || "";
-    const footerTemplate = invoiceFormat.footerTemplate || "";
+    const template = patchProductTableHeaders(invoiceFormat.template || "");
+    const headerTemplate = patchProductTableHeaders(invoiceFormat.headerTemplate || "");
+    const footerTemplate = patchProductTableHeaders(invoiceFormat.footerTemplate || "");
 
     if (!template && !headerTemplate && !footerTemplate) {
       console.warn('[ViewBill] Invoice format has no templates');
@@ -1240,17 +1257,8 @@ const ViewBill = () => {
       let totalSGST = 0;
 
       products.forEach((product: any) => {
-        const quantity = Number(product.quantity || 0);
-        // Use rate field if available, otherwise use price - always calculate from unit rate
-        const unitRate = Number(product.rate || product.price || 0);
-        // Always calculate amount from rate × quantity to ensure accuracy
-        const amount = unitRate * quantity;
-        const gstRate = Number(product.gstRate || product.gstPercent || billData.taxPercent || 0);
-        const cgstPercent = gstRate / 2;
-        const sgstPercent = gstRate / 2;
-        const cgst = (amount * cgstPercent) / 100;
-        const sgst = (amount * sgstPercent) / 100;
-        const net = amount + cgst + sgst;
+        const line = resolveProductLinePricing(product, Number(billData.taxPercent || 0));
+        const gstRate = line.gstRate;
 
         // Round to nearest GST rate (0, 5, 12, 18, 28)
         const roundedRate = gstRates.reduce((prev, curr) =>
@@ -1258,15 +1266,15 @@ const ViewBill = () => {
         );
 
         if (breakdownByRate[roundedRate]) {
-          breakdownByRate[roundedRate].sales += amount;
-          breakdownByRate[roundedRate].cgst += cgst;
-          breakdownByRate[roundedRate].sgst += sgst;
-          breakdownByRate[roundedRate].total += net;
+          breakdownByRate[roundedRate].sales += line.amount;
+          breakdownByRate[roundedRate].cgst += line.cgst;
+          breakdownByRate[roundedRate].sgst += line.sgst;
+          breakdownByRate[roundedRate].total += line.net;
         }
 
-        totalTaxableAmount += amount;
-        totalCGST += cgst;
-        totalSGST += sgst;
+        totalTaxableAmount += line.amount;
+        totalCGST += line.cgst;
+        totalSGST += line.sgst;
       });
 
       const totalTax = totalCGST + totalSGST;
@@ -1285,6 +1293,10 @@ const ViewBill = () => {
     const gstBreakdown = calculateGSTBreakdown();
     const totalAmount = gstBreakdown.totalAmount || data.final_amount || billData.total || 0;
     const amountInWords = formatAmountInWords(totalAmount);
+    const lineTotals = sumProductLinePricing(
+      data.products || billData.products || [],
+      Number(billData.taxPercent || 0)
+    );
 
     // Get current date components
     const invoiceDate = new Date(data.invoice_date || billData.createdAt || new Date());
@@ -1368,162 +1380,63 @@ const ViewBill = () => {
       // Note: generateGSTProductsTable and generateProductsTable are defined outside this callback
       // They need to be called here, so we'll generate them inline if needed
       "{{products}}": (() => {
-        const isGSTFormat = invoiceFormat?.name?.toLowerCase().includes('gst');
+        const isGSTFormat =
+          invoiceFormat?.name?.toLowerCase().includes('gst') ||
+          /product-table/i.test(template) ||
+          /<th[^>]*>\s*Rate\s*<\/th>/i.test(template) ||
+          /<th[^>]*>\s*Actual\s*Price\s*<\/th>/i.test(template);
+        const products = billData?.products || [];
+        const fallbackGstRate = Number(billData.taxPercent || 0);
+        const includeGstSplit = productTableIncludesGstSplit(template);
+        const templateHasProductTable =
+          /class=["'][^"']*product-table/i.test(template);
+
         if (isGSTFormat) {
-          // Generate GST products table inline
-          if (!billData?.products || billData.products.length === 0) {
+          if (!products.length) {
             return "<p>No products found</p>";
           }
-          const productRows = billData.products.map((product: any, index: number) => {
-            const productName = product.productName || product.name || `Product ${index + 1}`;
-            const hsnSac = product.hsnSac || product.hsn || product.sac || "";
-            const uom = product.uom || product.unit || "NOS";
-            const quantity = Number(product.quantity || 0);
-            // Use rate field if available, otherwise use price - always calculate from unit rate
-            const unitRate = Number(product.rate || product.price || 0);
-            // Always calculate amount from rate × quantity to ensure accuracy
-            const amount = unitRate * quantity;
-            const gstRate = Number(product.gstRate || product.gstPercent || billData.taxPercent || 0);
-            const cgstPercent = gstRate / 2;
-            const sgstPercent = gstRate / 2;
-            const cgst = (amount * cgstPercent) / 100;
-            const sgst = (amount * sgstPercent) / 100;
-            const net = amount + cgst + sgst;
-            return `
-              <tr>
-                <td>${index + 1}</td>
-                <td class="text-left">${productName}</td>
-                <td>${hsnSac}</td>
-                <td>${uom}</td>
-                <td>${quantity}</td>
-                <td>${unitRate.toFixed(2)}</td>
-                <td>${amount.toFixed(2)}</td>
-                <td>${cgstPercent.toFixed(1)}</td>
-                <td>${cgst.toFixed(2)}</td>
-                <td>${sgstPercent.toFixed(1)}</td>
-                <td>${sgst.toFixed(2)}</td>
-                <td>${net.toFixed(2)}</td>
-              </tr>
-            `;
-          }).join("");
-          return `
-            <table class="product-table">
-              <thead>
-                <tr>
-                  <th width="20px">S No</th>
-                  <th width="180px">Product</th>
-                  <th>HSN/SAC</th>
-                  <th>UOM</th>
-                  <th>Qty</th>
-                  <th>Rate</th>
-                  <th>Amt</th>
-                  <th>CGST%</th>
-                  <th>CGST</th>
-                  <th>SGST%</th>
-                  <th>SGST</th>
-                  <th>Net</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${productRows}
-              </tbody>
-            </table>
-          `;
-        } else {
-          // Generate simple products table
-          if (!billData?.products || billData.products.length === 0) {
-            return "<p>No products found</p>";
+          if (templateHasProductTable) {
+            return products
+              .map((product: any, index: number) =>
+                buildGstProductRowHtml(product, index, fallbackGstRate, includeGstSplit)
+              )
+              .join("");
           }
-          const productRows = billData.products.map((product: any, index: number) => {
-            const productName = product.productName || product.name || `Product ${index + 1}`;
-            const size = product.size ? product.size.toUpperCase() : "-";
-            const quantity = Number(product.quantity || 0);
-            // Use rate field if available, otherwise use price - always calculate from unit rate
-            const unitRate = Number(product.rate || product.price || 0);
-            // Always calculate total from rate × quantity to ensure accuracy
-            const calculatedTotal = unitRate * quantity;
-            const unitPrice = formatCurrency(unitRate);
-            const total = formatCurrency(calculatedTotal);
-            return `
-              <tr>
-                <td style="padding: 12px; text-align: left; font-size: 12px;">${productName}</td>
-                <td style="padding: 12px; text-align: center; font-size: 12px;">${size}</td>
-                <td style="padding: 12px; text-align: center; font-size: 12px;">${quantity}</td>
-                <td style="padding: 12px; text-align: right; font-size: 12px;">${unitPrice}</td>
-                <td style="padding: 12px; text-align: right; font-size: 12px;">${total}</td>
-              </tr>
-            `;
-          }).join("");
-          return `
-            <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
-              <thead>
-                <tr style="background-color: #2563eb; color: white;">
-                  <th style="padding: 12px; text-align: left; font-size: 12px; font-weight: bold;">ITEM</th>
-                  <th style="padding: 12px; text-align: center; font-size: 12px; font-weight: bold;">SIZE</th>
-                  <th style="padding: 12px; text-align: center; font-size: 12px; font-weight: bold;">QUANTITY</th>
-                  <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">UNIT PRICE</th>
-                  <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">TOTAL</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${productRows}
-              </tbody>
-            </table>
-          `;
+          return buildGstProductTableHtml(products, fallbackGstRate, includeGstSplit);
         }
-      })(),
-      "{{gstProducts}}": (() => {
-        if (!billData?.products || billData.products.length === 0) {
+
+        if (!products.length) {
           return "<p>No products found</p>";
         }
-        const productRows = billData.products.map((product: any, index: number) => {
+
+        const productRows = products.map((product: any, index: number) => {
           const productName = product.productName || product.name || `Product ${index + 1}`;
-          const hsnSac = product.hsnSac || product.hsn || product.sac || "";
-          const uom = product.uom || product.unit || "NOS";
-          const quantity = Number(product.quantity || 0);
-          // Use rate field if available, otherwise use price - always calculate from unit rate
-          const unitRate = Number(product.rate || product.price || 0);
-          // Always calculate amount from rate × quantity to ensure accuracy
-          const amount = unitRate * quantity;
-          const gstRate = Number(product.gstRate || product.gstPercent || billData.taxPercent || 0);
-          const cgstPercent = gstRate / 2;
-          const sgstPercent = gstRate / 2;
-          const cgst = (amount * cgstPercent) / 100;
-          const sgst = (amount * sgstPercent) / 100;
-          const net = amount + cgst + sgst;
+          const size = product.size ? product.size.toUpperCase() : "-";
+          const line = resolveProductLinePricing(product, fallbackGstRate);
           return `
             <tr>
-              <td>${index + 1}</td>
-              <td class="text-left">${productName}</td>
-              <td>${hsnSac}</td>
-              <td>${uom}</td>
-              <td>${quantity}</td>
-              <td>${unitRate.toFixed(2)}</td>
-              <td>${amount.toFixed(2)}</td>
-              <td>${cgstPercent.toFixed(1)}</td>
-              <td>${cgst.toFixed(2)}</td>
-              <td>${sgstPercent.toFixed(1)}</td>
-              <td>${sgst.toFixed(2)}</td>
-              <td>${net.toFixed(2)}</td>
+              <td style="padding: 12px; text-align: left; font-size: 12px;">${productName}</td>
+              <td style="padding: 12px; text-align: center; font-size: 12px;">${size}</td>
+              <td style="padding: 12px; text-align: center; font-size: 12px;">${line.quantity}</td>
+              <td style="padding: 12px; text-align: right; font-size: 12px;">${formatCurrency(line.actualPrice)}</td>
+              <td style="padding: 12px; text-align: right; font-size: 12px;">${line.discountPercent.toFixed(2)}%</td>
+              <td style="padding: 12px; text-align: right; font-size: 12px;">${formatCurrency(line.discountPrice)}</td>
+              <td style="padding: 12px; text-align: right; font-size: 12px;">${formatCurrency(line.amount)}</td>
             </tr>
           `;
         }).join("");
+
         return `
-          <table class="product-table">
+          <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
             <thead>
-              <tr>
-                <th width="20px">S No</th>
-                <th width="180px">Product</th>
-                <th>HSN/SAC</th>
-                <th>UOM</th>
-                <th>Qty</th>
-                <th>Rate</th>
-                <th>Amt</th>
-                <th>CGST%</th>
-                <th>CGST</th>
-                <th>SGST%</th>
-                <th>SGST</th>
-                <th>Net</th>
+              <tr style="background-color: #2563eb; color: white;">
+                <th style="padding: 12px; text-align: left; font-size: 12px; font-weight: bold;">ITEM</th>
+                <th style="padding: 12px; text-align: center; font-size: 12px; font-weight: bold;">SIZE</th>
+                <th style="padding: 12px; text-align: center; font-size: 12px; font-weight: bold;">QUANTITY</th>
+                <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">ACTUAL PRICE</th>
+                <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">DISC %</th>
+                <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">DISC PRICE</th>
+                <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">TOTAL</th>
               </tr>
             </thead>
             <tbody>
@@ -1532,6 +1445,21 @@ const ViewBill = () => {
           </table>
         `;
       })(),
+      "{{gstProducts}}": buildGstProductTableHtml(
+        billData?.products || [],
+        Number(billData.taxPercent || 0),
+        productTableIncludesGstSplit(template)
+      ),
+      "{{productRows}}": (billData?.products || [])
+        .map((product: any, index: number) =>
+          buildGstProductRowHtml(
+            product,
+            index,
+            Number(billData.taxPercent || 0),
+            productTableIncludesGstSplit(template)
+          )
+        )
+        .join(""),
 
       // Bank details - new format
       // Use API response fields (camelCase) when available
@@ -1592,6 +1520,9 @@ const ViewBill = () => {
       "{{taxPercent}}": billData.taxPercent || "0",
       "{{total}}": formatCurrency(billData.total || 0),
       "{{taxableAmount}}": gstBreakdown.taxableAmount.toFixed(2),
+      "{{totalActualPrice}}": formatCurrency(lineTotals.totalActualPrice),
+      "{{totalDiscountPrice}}": formatCurrency(lineTotals.totalDiscountPrice),
+      "{{totalDiscountAmount}}": formatCurrency(lineTotals.totalDiscountAmount),
       "{{totalCGST}}": gstBreakdown.cgst.toFixed(2),
       "{{totalSGST}}": gstBreakdown.sgst.toFixed(2),
       "{{totalIGST}}": "0.00", // IGST for inter-state transactions
@@ -1647,31 +1578,24 @@ const ViewBill = () => {
         const productName = product.productName || product.name || `Product ${index + 1}`;
         const hsnSac = product.hsnSac || product.hsn || product.sac || "";
         const uom = product.uom || product.unit || "NOS";
-        const quantity = Number(product.quantity || 0);
-        // Use rate field if available, otherwise use price - always calculate from unit rate
-        const unitRate = Number(product.rate || product.price || 0);
-        // Always calculate amount from rate × quantity to ensure accuracy
-        const amount = unitRate * quantity;
-        const gstRate = Number(product.gstRate || product.gstPercent || billData.taxPercent || 0);
-        const cgstPercent = gstRate / 2;
-        const sgstPercent = gstRate / 2;
-        const cgst = (amount * cgstPercent) / 100;
-        const sgst = (amount * sgstPercent) / 100;
-        const net = amount + cgst + sgst;
+        const line = resolveProductLinePricing(product, Number(billData.taxPercent || 0));
 
         let row = loopContent;
         row = row.replace(/\{\{sno\}\}/gi, String(index + 1));
         row = row.replace(/\{\{product_name\}\}/gi, productName);
         row = row.replace(/\{\{hsn\}\}/gi, hsnSac);
         row = row.replace(/\{\{uom\}\}/gi, uom);
-        row = row.replace(/\{\{qty\}\}/gi, String(quantity));
-        row = row.replace(/\{\{rate\}\}/gi, unitRate.toFixed(2));
-        row = row.replace(/\{\{amount\}\}/gi, amount.toFixed(2));
-        row = row.replace(/\{\{cgst_percent\}\}/gi, cgstPercent.toFixed(1));
-        row = row.replace(/\{\{cgst_amount\}\}/gi, cgst.toFixed(2));
-        row = row.replace(/\{\{sgst_percent\}\}/gi, sgstPercent.toFixed(1));
-        row = row.replace(/\{\{sgst_amount\}\}/gi, sgst.toFixed(2));
-        row = row.replace(/\{\{net_amount\}\}/gi, net.toFixed(2));
+        row = row.replace(/\{\{qty\}\}/gi, String(line.quantity));
+        row = row.replace(/\{\{actual_price\}\}/gi, line.actualPrice.toFixed(2));
+        row = row.replace(/\{\{discount\}\}/gi, line.discountPercent.toFixed(2));
+        row = row.replace(/\{\{discount_price\}\}/gi, line.discountPrice.toFixed(2));
+        row = row.replace(/\{\{rate\}\}/gi, line.priceAfterDiscount.toFixed(2));
+        row = row.replace(/\{\{amount\}\}/gi, line.amount.toFixed(2));
+        row = row.replace(/\{\{cgst_percent\}\}/gi, line.cgstPercent.toFixed(1));
+        row = row.replace(/\{\{cgst_amount\}\}/gi, line.cgst.toFixed(2));
+        row = row.replace(/\{\{sgst_percent\}\}/gi, line.sgstPercent.toFixed(1));
+        row = row.replace(/\{\{sgst_amount\}\}/gi, line.sgst.toFixed(2));
+        row = row.replace(/\{\{net_amount\}\}/gi, line.net.toFixed(2));
 
         return row;
       }).join("");
@@ -1744,6 +1668,20 @@ const ViewBill = () => {
       console.log('[ViewBill] Available replacements:', Object.keys(replacements));
     }
 
+    const productsForTable = data.products || billData?.products || [];
+    const fallbackGstRate = Number(billData.taxPercent || 0);
+    header = replaceInvoiceProductTable(header, productsForTable, fallbackGstRate);
+    body = replaceInvoiceProductTable(body, productsForTable, fallbackGstRate);
+    footer = replaceInvoiceProductTable(footer, productsForTable, fallbackGstRate);
+
+    const totalsForTable = {
+      totalActualPrice: formatCurrency(lineTotals.totalActualPrice),
+      totalDiscountPrice: formatCurrency(lineTotals.totalDiscountPrice),
+    };
+    header = patchInvoiceTotalsTable(header, totalsForTable);
+    body = patchInvoiceTotalsTable(body, totalsForTable);
+    footer = patchInvoiceTotalsTable(footer, totalsForTable);
+
     // Debug: Log logo URL replacement
     const logoUrl = replacements["{{storeLogo}}"] || replacements["{{company_logo}}"] || "https://nicknameinfotech.com/img/new-logo.png";
     console.log('[ViewBill] Logo URL:', logoUrl);
@@ -1771,6 +1709,9 @@ const ViewBill = () => {
       console.log('[ViewBill] Logo URL successfully replaced');
     }
 
+    const productTableFontStyle =
+      '<style id="product-table-font">.product-table th, .product-table td { font-size: 14px !important; } @media print { .product-table th, .product-table td { font-size: 30px !important; } }</style>';
+
     // Combine header, body, and footer into complete HTML document
     let fullHtml = "";
     if (headerTemplate || template || footerTemplate) {
@@ -1780,19 +1721,19 @@ const ViewBill = () => {
       if (headerTemplate && footerTemplate) {
         // Header already has opening body tag, footer has closing body/html tags
         // Insert template content between header and footer
-        fullHtml = header + body + footer;
+        fullHtml = header + productTableFontStyle + body + footer;
       } else if (headerTemplate) {
         // Only header exists, append body and close tags
-        fullHtml = header + body + "\n</body>\n</html>";
+        fullHtml = header + productTableFontStyle + body + "\n</body>\n</html>";
       } else if (footerTemplate) {
         // Only footer exists, prepend opening tags
-        fullHtml = "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"UTF-8\"><title>Invoice</title></head>\n<body>\n" + body + footer;
+        fullHtml = "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"UTF-8\"><title>Invoice</title></head>\n<body>\n" + productTableFontStyle + body + footer;
       } else {
         // Only template exists, wrap it in basic HTML structure
-        fullHtml = body;
+        fullHtml = productTableFontStyle + body;
       }
     } else {
-      fullHtml = body;
+      fullHtml = productTableFontStyle + body;
     }
 
     return { body, fullHtml };
@@ -2257,20 +2198,28 @@ const ViewBill = () => {
                     <TableColumn>HSN/SAC</TableColumn>
                     <TableColumn>UOM</TableColumn>
                     <TableColumn>Qty</TableColumn>
-                    <TableColumn>Rate</TableColumn>
+                    <TableColumn>Actual Price</TableColumn>
+                    <TableColumn>Disc %</TableColumn>
+                    <TableColumn>Disc Price</TableColumn>
+                    <TableColumn>Amount</TableColumn>
                     <TableColumn>GST %</TableColumn>
                     <TableColumn>Actions</TableColumn>
                   </TableHeader>
                   <TableBody>
-                    {(editedData.products || []).map((product: any, index: number) => (
+                    {(editedData.products || []).map((product: any, index: number) => {
+                      const line = resolveProductLinePricing(product);
+                      return (
                       <TableRow key={index}>
                         <TableCell>{index + 1}</TableCell>
                         <TableCell>{product.productName || product.name || `Product ${index + 1}`}</TableCell>
                         <TableCell>{product.hsnSac || product.hsn || product.sac || ""}</TableCell>
                         <TableCell>{product.uom || product.unit || "NOS"}</TableCell>
-                        <TableCell>{product.quantity || 0}</TableCell>
-                        <TableCell>{Number(product.price || 0).toFixed(2)}</TableCell>
-                        <TableCell>{product.gstRate || product.gstPercent || 0}%</TableCell>
+                        <TableCell>{line.quantity}</TableCell>
+                        <TableCell>{line.actualPrice.toFixed(2)}</TableCell>
+                        <TableCell>{line.discountPercent.toFixed(2)}%</TableCell>
+                        <TableCell>{line.discountPrice.toFixed(2)}</TableCell>
+                        <TableCell>{line.amount.toFixed(2)}</TableCell>
+                        <TableCell>{line.gstRate}%</TableCell>
                         <TableCell>
                           <div className="flex gap-2">
                             <Button
@@ -2292,7 +2241,8 @@ const ViewBill = () => {
                           </div>
                         </TableCell>
                       </TableRow>
-                    ))}
+                    );
+                    })}
                   </TableBody>
                 </Table>
               </div>
@@ -2321,6 +2271,8 @@ const ViewBill = () => {
                   unit: formData.get('uom')?.toString() || product?.uom || product?.unit || "NOS",
                   quantity: Number(formData.get('quantity')) || product?.quantity || 0,
                   price: Number(formData.get('price')) || product?.price || 0,
+                  discount: Number(formData.get('discount')) || product?.discount || product?.discountPercent || 0,
+                  discountPercent: Number(formData.get('discount')) || product?.discount || product?.discountPercent || 0,
                   gstRate: Number(formData.get('gstRate')) || product?.gstRate || product?.gstPercent || 0,
                   gstPercent: Number(formData.get('gstRate')) || product?.gstRate || product?.gstPercent || 0,
                 });
@@ -2353,11 +2305,20 @@ const ViewBill = () => {
                     />
                     <Input
                       name="price"
-                      label="Rate"
+                      label="Actual Price"
                       type="number"
                       step="0.01"
                       defaultValue={String(product?.price || 0)}
                       isRequired
+                    />
+                    <Input
+                      name="discount"
+                      label="Discount %"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="100"
+                      defaultValue={String(product?.discount ?? product?.discountPercent ?? 0)}
                     />
                     <Input
                       name="gstRate"
@@ -2521,12 +2482,16 @@ const ViewBill = () => {
                     <TableColumn>ITEM</TableColumn>
                     <TableColumn className="text-center">SIZE</TableColumn>
                     <TableColumn className="text-center">QUANTITY</TableColumn>
-                    <TableColumn className="text-right">UNIT PRICE</TableColumn>
+                    <TableColumn className="text-right">ACTUAL PRICE</TableColumn>
+                    <TableColumn className="text-right">DISC %</TableColumn>
+                    <TableColumn className="text-right">DISC PRICE</TableColumn>
                     <TableColumn className="text-right">TOTAL</TableColumn>
                   </TableHeader>
                   <TableBody>
                     {billData?.products && billData.products.length > 0 ? (
-                      billData.products.map((product: any, index: number) => (
+                      billData.products.map((product: any, index: number) => {
+                        const line = resolveProductLinePricing(product);
+                        return (
                         <TableRow key={product.id || index}>
                           <TableCell>
                             <div className="flex items-center gap-3">
@@ -2566,16 +2531,23 @@ const ViewBill = () => {
                             )}
                           </TableCell>
                           <TableCell className="text-center">
-                            {product.quantity || 0}
+                            {line.quantity}
                           </TableCell>
                           <TableCell className="text-right">
-                            {formatCurrency(product.price || 0)}
+                            {formatCurrency(line.actualPrice)}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {line.discountPercent.toFixed(2)}%
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {formatCurrency(line.discountPrice)}
                           </TableCell>
                           <TableCell className="text-right font-semibold">
-                            {formatCurrency(product.total || 0)}
+                            {formatCurrency(line.amount)}
                           </TableCell>
                         </TableRow>
-                      ))
+                      );
+                      })
                     ) : (
                       <TableRow>
                         <TableCell colSpan={5} className="text-center">
@@ -2591,6 +2563,22 @@ const ViewBill = () => {
               <div className="flex justify-end mb-6">
                 <div className="w-full md:w-96">
                   <div className="space-y-3">
+                    <div className="flex justify-between text-default-600">
+                      <span>Total Actual Price:</span>
+                      <span className="font-medium">
+                        {formatCurrency(
+                          sumProductLinePricing(billData.products || []).totalActualPrice
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-default-600">
+                      <span>Total Discount Price:</span>
+                      <span className="font-medium">
+                        {formatCurrency(
+                          sumProductLinePricing(billData.products || []).totalDiscountPrice
+                        )}
+                      </span>
+                    </div>
                     <div className="flex justify-between text-default-600">
                       <span>Subtotal:</span>
                       <span className="font-medium">
@@ -2649,23 +2637,30 @@ const ViewBill = () => {
         </div>
       </div>
 
-      {/* Print Styles */}
+      {/* Print Styles — thermal label 100mm × 150mm, single page */}
       <style>{`
+        .invoice-template .product-table th,
+        .invoice-template .product-table td {
+          font-size: 14px !important;
+        }
+
         @media print {
           @page {
-      margin: 5mm; 
-      size: A4;
-    }
+            size: 100mm 150mm;
+            margin: 0;
+          }
 
-    /* Force white background and hide non-print elements */
-    html, body {
-      background: #ffffff !important;
-      background-color: #ffffff !important;
-      margin: 0;
-      padding: 0;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-    }
+          html, body {
+            background: #ffffff !important;
+            background-color: #ffffff !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            width: 100mm !important;
+            height: 150mm !important;
+            overflow: hidden !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
 
           body * {
             visibility: hidden;
@@ -2680,50 +2675,78 @@ const ViewBill = () => {
             position: absolute;
             left: 0;
             top: 0;
-            width: 100%;
-      margin: 0 !important;
-      padding: 0 !important;
-      background: #ffffff !important; /* Ensures the invoice area is white */
-    }
+            width: 100mm !important;
+            height: 150mm !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+            background: #ffffff !important;
+          }
 
-    /* REMOVE UI BORDERS, SHADOWS, AND BACKGROUNDS */
-    .print-only [class*="Card"],
-    .print-only [class*="card"],
-    .print-only [class*="Paper"],
-    .print-only [class*="card-body"],
-    .print-only [class*="border"],
-    .print-only div {
-      border: none !important;
-      border-width: 0 !important;
+          /* Scale formal GST template (designed at 210mm) to fit label */
+          .print-only .invoice-template {
+            width: 210mm !important;
+            transform: scale(0.476);
+            transform-origin: top left;
+          }
+
+          .print-only .invoice-box {
+            width: 210mm !important;
+            margin: 0 !important;
+            padding: 4px !important;
+            box-sizing: border-box !important;
+          }
+
+          .print-only .address-table td {
+            height: auto !important;
+            min-height: 0 !important;
+            font-size: 7px !important;
+            padding: 2px !important;
+          }
+
+          /* Template is scaled 0.476 for 100mm labels, so 30px prints as ~14px */
+          .print-only .product-table,
+          .print-only .product-table th,
+          .print-only .product-table td {
+            font-size: 13px !important;
+            line-height: 1.25 !important;
+            padding: 4px 5px !important;
+          }
+
+          .print-only [class*="Card"],
+          .print-only [class*="card"],
+          .print-only [class*="Paper"],
+          .print-only [class*="card-body"],
+          .print-only [class*="border"],
+          .print-only div {
+            border: none !important;
+            border-width: 0 !important;
             box-shadow: none !important;
-      outline: none !important;
-      background: transparent !important;
-    }
+            outline: none !important;
+            background: transparent !important;
+          }
 
-    /* RE-ESTABLISH INVOICE BORDERS ONLY */
-    /* This targets the black grid lines seen in the images */
-    .invoice-container,
-    .invoice-box,
-    .invoice-box table,
-    .invoice-box td,
-    .invoice-box th,
-    .invoice-box div[style*="border"],
-    .invoice-box .address-table td,
-    .invoice-box .product-table th,
-    .invoice-box .product-table td,
-    .invoice-box .footer-flex,
-    .invoice-box .nested-table td,
-    .invoice-box .terms-box, {
-      border: 1px solid #000000 !important;
-      visibility: visible !important;
-      opacity: 1 !important;
-    }
+          .invoice-container,
+          .invoice-box,
+          .invoice-box table,
+          .invoice-box td,
+          .invoice-box th,
+          .invoice-box div[style*="border"],
+          .invoice-box .address-table td,
+          .invoice-box .product-table th,
+          .invoice-box .product-table td,
+          .invoice-box .footer-flex,
+          .invoice-box .nested-table td,
+          .invoice-box .terms-box {
+            border: 1px solid #000000 !important;
+            visibility: visible !important;
+            opacity: 1 !important;
+          }
 
-    /* Remove the grey header background if you want it pure white */
-    .tax-invoice-bar, 
-    .product-table th, 
-    .nested-table tr:first-child td {
-      background: #ffffff !important;
+          .tax-invoice-bar,
+          .product-table th,
+          .nested-table tr:first-child td {
+            background: #ffffff !important;
           }
         }
       `}</style>

@@ -156,7 +156,6 @@ const Add = () => {
                 <Select
                   isRequired={true}
                   isInvalid={errors?.["status"] ? true : false}
-                  errorMessage={errors?.["status"]?.message}
                   classNames={{
                     label: "group-data-[filled=true]:-translate-y-3",
                     trigger: [
@@ -192,7 +191,6 @@ const Add = () => {
                   label="Select an Status"
                   {...field}
                   selectedKeys={String(formData?.status)}
-                  errorMessage={errors?.["status"]?.message}
                 >
                   <SelectItem key={1}>{"Active"}</SelectItem>
                   <SelectItem key={0}>{"InActive"}</SelectItem>

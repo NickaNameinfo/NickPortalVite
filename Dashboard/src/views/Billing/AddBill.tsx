@@ -25,6 +25,15 @@ import { useGetStoresProductByIDQuery } from "../Store/Service.mjs";
 import { useUpdateProductMutation } from "../Products/Service.mjs";
 import { getCookie } from "../../JsFiles/CommonFunction.mjs";
 import {
+  findMatchingVariantKey,
+  formatVariantLabel,
+  getUniqueVariantColors,
+  getVariantColor,
+  getVariantKeysForColor,
+  getVariantSize,
+  mapHasColors,
+} from "../../utils/sizeVariantHelpers";
+import {
   useGetAllInvoiceFormatsQuery,
   useGetStoreInvoiceFormatQuery,
   useGetVendorInvoiceFormatQuery,
@@ -43,12 +52,20 @@ interface SelectedProduct {
   photo?: string;
   price: number;
   quantity: number;
+  /** Line-item discount percent (0–100) */
+  discount: number;
   total: number;
   size?: string;
   weight?: string;
   productId?: number; // Store product ID to access product details
-  sizeUnitSizeMap?: Record<string, { unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string }>; // Store size pricing map
+  sizeUnitSizeMap?: Record<string, { color?: string; size?: string; unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string }>; // Store size pricing map
 }
+
+const lineTotal = (price: number, quantity: number, discountPercent = 0) => {
+  const pct = Math.min(100, Math.max(0, discountPercent));
+  const gross = price * quantity;
+  return Math.max(0, gross - (gross * pct) / 100);
+};
 
 function resolveProductSku(product: any): string {
   const sku = String(product?.productSku ?? "").trim();
@@ -170,7 +187,7 @@ const AddBill = () => {
     const product = storeProduct.product;
 
     // Parse sizeUnitSizeMap if it exists
-    let sizeUnitSizeMap: Record<string, { unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string }> | undefined;
+    let sizeUnitSizeMap: Record<string, { color?: string; size?: string; unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string }> | undefined;
     if (product.sizeUnitSizeMap) {
       try {
         sizeUnitSizeMap = typeof product.sizeUnitSizeMap === 'string'
@@ -196,6 +213,7 @@ const AddBill = () => {
       photo: product.photo,
       price: productPrice,
       quantity: 1,
+      discount: 0,
       total: productPrice,
       size: "",
       weight: "",
@@ -223,7 +241,7 @@ const AddBill = () => {
         return {
           ...p,
           quantity: newQuantity,
-          total: p.price * newQuantity,
+          total: lineTotal(p.price, newQuantity, p.discount),
         };
       }
       return p;
@@ -238,7 +256,22 @@ const AddBill = () => {
         return {
           ...p,
           price: newPrice,
-          total: newPrice * p.quantity,
+          total: lineTotal(newPrice, p.quantity, p.discount),
+        };
+      }
+      return p;
+    });
+    setSelectedProducts(updatedProducts);
+  };
+
+  const handleProductDiscountChange = (productId: number, discount: number) => {
+    const updatedProducts = selectedProducts.map((p) => {
+      if (p.id === productId) {
+        const newDiscount = Math.min(100, Math.max(0, discount));
+        return {
+          ...p,
+          discount: newDiscount,
+          total: lineTotal(p.price, p.quantity, newDiscount),
         };
       }
       return p;
@@ -254,10 +287,11 @@ const AddBill = () => {
 
         // If size is selected and product has sizeUnitSizeMap, update price based on size
         if (size && size.trim() !== '' && p.sizeUnitSizeMap) {
-          // Find the matching key (case-insensitive)
-          const matchingKey = Object.keys(p.sizeUnitSizeMap).find(
-            key => key.toLowerCase() === size.toLowerCase().trim()
-          );
+          const matchingKey =
+            findMatchingVariantKey(p.sizeUnitSizeMap, size) ||
+            Object.keys(p.sizeUnitSizeMap).find(
+              (key) => key.toLowerCase() === size.toLowerCase().trim()
+            );
 
           if (matchingKey) {
             actualSizeKey = matchingKey; // Use the actual key from the map
@@ -284,12 +318,22 @@ const AddBill = () => {
           ...p,
           size: actualSizeKey, // Store the actual key (preserving case from sizeUnitSizeMap)
           price: newPrice,
-          total: newPrice * p.quantity, // Recalculate total with new price
+          total: lineTotal(newPrice, p.quantity, p.discount),
         };
       }
       return p;
     });
     setSelectedProducts(updatedProducts);
+  };
+
+  const handleColorChange = (productId: number, color: string) => {
+    const product = selectedProducts.find((p) => p.id === productId);
+    if (!product?.sizeUnitSizeMap) return;
+    const keys = getVariantKeysForColor(product.sizeUnitSizeMap, color);
+    if (!keys.length) return;
+    const keepCurrent =
+      product.size && keys.some((k) => k.toLowerCase() === product.size!.toLowerCase());
+    handleSizeChange(productId, keepCurrent ? product.size! : keys[0]);
   };
 
   const handleWeightChange = (productId: number, weight: string) => {
@@ -331,7 +375,7 @@ const AddBill = () => {
       const product = storeProduct.product;
 
       // Parse sizeUnitSizeMap if it exists
-      let sizeUnitSizeMap: Record<string, { unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string }> | undefined;
+      let sizeUnitSizeMap: Record<string, { color?: string; size?: string; unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string }> | undefined;
       if (product.sizeUnitSizeMap) {
         try {
           sizeUnitSizeMap = typeof product.sizeUnitSizeMap === 'string'
@@ -356,6 +400,7 @@ const AddBill = () => {
           photo: product.photo,
           price: productPrice,
           quantity: 1,
+          discount: 0,
           total: productPrice,
           size: "",
           weight: "",
@@ -418,6 +463,7 @@ const AddBill = () => {
                     photo: product.photo,
                     price: productPrice,
                     quantity: 1,
+                    discount: 0,
                     total: productPrice,
                     size: "",
                     weight: "",
@@ -564,16 +610,8 @@ const AddBill = () => {
             sizeUnitSizeMap = {};
           }
 
-          // Find matching size key (case-insensitive)
-          let matchingSizeKey: string | null = null;
-          const normalizedSize = size.trim().toLowerCase();
-
-          for (const key in sizeUnitSizeMap) {
-            if (key.toLowerCase() === normalizedSize) {
-              matchingSizeKey = key;
-              break;
-            }
-          }
+          // Find matching size key (case-insensitive + color||size)
+          const matchingSizeKey = findMatchingVariantKey(sizeUnitSizeMap, size);
 
           if (matchingSizeKey && sizeUnitSizeMap[matchingSizeKey]) {
             const sizeData = sizeUnitSizeMap[matchingSizeKey];
@@ -688,6 +726,8 @@ const AddBill = () => {
       products: selectedProducts.map((p) => ({
         quantity: p.quantity,
         price: p.price,
+        discount: p.discount ?? 0,
+        discountPercent: p.discount ?? 0,
         total: p.total,
         size: p.size || "",
         weight: p.weight || "",
@@ -911,10 +951,11 @@ const AddBill = () => {
                     <Table aria-label="Selected products table" removeWrapper>
                       <TableHeader>
                         <TableColumn>PRODUCT</TableColumn>
-                        <TableColumn>SIZE</TableColumn>
+                        <TableColumn>COLOR / SIZE</TableColumn>
                         <TableColumn>WEIGHT</TableColumn>
                         <TableColumn>PRICE</TableColumn>
                         <TableColumn>QTY</TableColumn>
+                        <TableColumn>DISCOUNT %</TableColumn>
                         <TableColumn>TOTAL</TableColumn>
                         <TableColumn>ACTION</TableColumn>
                       </TableHeader>
@@ -939,62 +980,119 @@ const AddBill = () => {
                             </TableCell>
                             <TableCell>
                               {(() => {
-                                // Determine available sizes
-                                const availableSizes = product.sizeUnitSizeMap && Object.keys(product.sizeUnitSizeMap).length > 0
-                                  ? Object.keys(product.sizeUnitSizeMap)
-                                  : ['No sizes available'];
+                                const map = product.sizeUnitSizeMap;
+                                if (!map || Object.keys(map).length === 0) {
+                                  return (
+                                    <span className="text-default-400 text-xs">
+                                      No sizes available
+                                    </span>
+                                  );
+                                }
 
-                                // Find the selected size (case-insensitive)
-                                const selectedSize = product.size && product.size.trim() !== ''
-                                  ? availableSizes.find(
-                                    key => key.toLowerCase() === product.size!.toLowerCase().trim()
-                                  ) || null
-                                  : null;
+                                const hasColors = mapHasColors(map);
+                                const colors = getUniqueVariantColors(map);
+                                const selectedKey =
+                                  product.size && product.size.trim() !== ""
+                                    ? findMatchingVariantKey(map, product.size) ||
+                                      Object.keys(map).find(
+                                        (key) =>
+                                          key.toLowerCase() ===
+                                          product.size!.toLowerCase().trim()
+                                      ) ||
+                                      null
+                                    : null;
+                                const selectedColor = selectedKey
+                                  ? getVariantColor(selectedKey, map[selectedKey])
+                                  : colors[0] || "";
+                                const sizeKeys =
+                                  hasColors && selectedColor
+                                    ? getVariantKeysForColor(map, selectedColor)
+                                    : Object.keys(map);
 
                                 return (
-                                  <div className="flex flex-wrap gap-2 min-w-[200px]">
-                                    {availableSizes.map((size) => {
-                                      const isSelected = selectedSize?.toLowerCase() === size.toLowerCase();
-                                      let sizeLabel = size.toUpperCase();
-                                      let sizePrice = "";
+                                  <div className="flex flex-col gap-2 min-w-[220px]">
+                                    {hasColors && (
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {colors.map((color) => {
+                                          const isSelected =
+                                            selectedColor.trim().toLowerCase() ===
+                                            color.trim().toLowerCase();
+                                          return (
+                                            <button
+                                              key={color}
+                                              type="button"
+                                              onClick={() =>
+                                                handleColorChange(product.id, color)
+                                              }
+                                              className={`
+                                                px-2.5 py-1 rounded border-2 transition-all text-[11px] font-medium
+                                                ${isSelected
+                                                  ? "border-purple-600 bg-purple-50 text-purple-700"
+                                                  : "border-dashed border-gray-300 bg-white text-gray-700 hover:border-gray-400"
+                                                }
+                                              `}
+                                            >
+                                              {color.toUpperCase()}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                    <div className="flex flex-wrap gap-2">
+                                      {sizeKeys.map((size) => {
+                                        const isSelected =
+                                          selectedKey?.toLowerCase() ===
+                                          size.toLowerCase();
+                                        const sizeData = map[size];
+                                        const unitSize = sizeData?.unitSize || "";
+                                        const price =
+                                          Number(sizeData?.price) ||
+                                          Number(sizeData?.total) ||
+                                          Number(sizeData?.grandTotal) ||
+                                          0;
+                                        const sizeOnly = getVariantSize(size, sizeData);
+                                        const sizeLabel = unitSize
+                                          ? `${sizeOnly.toUpperCase()}: ${unitSize}`
+                                          : sizeOnly.toUpperCase();
+                                        const sizePrice =
+                                          price > 0 ? `₹${price}` : "";
 
-                                      // Get size data if available
-                                      if (product.sizeUnitSizeMap && product.sizeUnitSizeMap[size]) {
-                                        const sizeData = product.sizeUnitSizeMap[size];
-                                        const unitSize = sizeData.unitSize || "";
-                                        const price = Number(sizeData.price) || Number(sizeData.total) || Number(sizeData.grandTotal) || 0;
-
-                                        if (unitSize) {
-                                          sizeLabel = `${size.toUpperCase()}: ${unitSize}`;
-                                        }
-                                        if (price > 0) {
-                                          sizePrice = `₹${price}`;
-                                        }
-                                      }
-
-                                      return (
-                                        <button
-                                          key={size}
-                                          type="button"
-                                          onClick={() => handleSizeChange(product.id, size)}
-                                          className={`
+                                        return (
+                                          <button
+                                            key={size}
+                                            type="button"
+                                            onClick={() =>
+                                              handleSizeChange(product.id, size)
+                                            }
+                                            className={`
                                             px-3 py-1.5 rounded border-2 transition-all text-xs font-medium
                                             ${isSelected
-                                              ? 'border-blue-600 bg-blue-50 text-blue-700'
-                                              : 'border-dashed border-gray-300 bg-white text-gray-700 hover:border-gray-400 hover:bg-gray-50'
+                                              ? "border-blue-600 bg-blue-50 text-blue-700"
+                                              : "border-dashed border-gray-300 bg-white text-gray-700 hover:border-gray-400 hover:bg-gray-50"
                                             }
                                             min-w-[60px] text-center
                                           `}
-                                        >
-                                          <div className="flex flex-col items-center">
-                                            <span>{sizeLabel}</span>
-                                            {sizePrice && (
-                                              <span className="text-[10px] mt-0.5">{sizePrice}</span>
-                                            )}
-                                          </div>
-                                        </button>
-                                      );
-                                    })}
+                                          >
+                                            <div className="flex flex-col items-center">
+                                              <span>{sizeLabel}</span>
+                                              {sizePrice && (
+                                                <span className="text-[10px] mt-0.5">
+                                                  {sizePrice}
+                                                </span>
+                                              )}
+                                            </div>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                    {selectedKey ? (
+                                      <span className="text-[10px] text-default-500">
+                                        {formatVariantLabel(
+                                          selectedKey,
+                                          map[selectedKey]
+                                        )}
+                                      </span>
+                                    ) : null}
                                   </div>
                                 );
                               })()}
@@ -1044,6 +1142,25 @@ const AddBill = () => {
                                 size="sm"
                                 min="1"
                                 className="w-20"
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                type="number"
+                                value={String(product.discount ?? 0)}
+                                onChange={(e) =>
+                                  handleProductDiscountChange(
+                                    product.id,
+                                    parseFloat(e.target.value) || 0
+                                  )
+                                }
+                                size="sm"
+                                min="0"
+                                max="100"
+                                step="0.01"
+                                className="w-24"
+                                endContent={<span className="text-default-400 text-xs">%</span>}
+                                aria-label="Product discount percent"
                               />
                             </TableCell>
                             <TableCell>
