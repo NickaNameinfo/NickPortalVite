@@ -45,6 +45,10 @@ interface TableProps {
   };
 }
 
+function getRowSortId(row: any) {
+  return Number(row?.productId ?? row?.product?.id ?? row?.id ?? 0);
+}
+
 function compareSortValues(first: unknown, second: unknown, column: string) {
   if (first == null && second == null) return 0;
   if (first == null) return -1;
@@ -177,6 +181,7 @@ export const TableList = (props: TableProps) => {
           user?.["name"],
           user?.["customerName"],
           user?.["id"]?.toString(),
+          user?.["productId"]?.toString(),
           user?.["product"]?.["name"],
           user?.["product"]?.["productSku"],
           user?.["productSku"],
@@ -262,13 +267,20 @@ export const TableList = (props: TableProps) => {
 
   const sortedFilteredItems = React.useMemo(() => {
     return [...filteredItems].sort((a, b) => {
-      const cmp = compareSortValues(
-        a[sortDescriptor.column],
-        b[sortDescriptor.column],
-        sortDescriptor.column
-      );
-
-      return sortDescriptor.direction === "descending" ? -cmp : cmp;
+      const column = sortDescriptor.column;
+      const first =
+        column === "productId" || column === "id"
+          ? getRowSortId(a)
+          : a[column];
+      const second =
+        column === "productId" || column === "id"
+          ? getRowSortId(b)
+          : b[column];
+      const cmp = compareSortValues(first, second, column);
+      if (cmp !== 0) {
+        return sortDescriptor.direction === "descending" ? -cmp : cmp;
+      }
+      return getRowSortId(b) - getRowSortId(a);
     });
   }, [sortDescriptor, filteredItems]);
 
@@ -530,7 +542,7 @@ export const TableList = (props: TableProps) => {
         className="m-0 p-0"
       >
         {(item: any) => (
-          <TableRow key={item.id}>
+          <TableRow key={item.productId ? `${item.id}-${item.productId}` : item.id}>
             {(columnKey) => (
               <TableCell>{props.renderCell(item, columnKey)}</TableCell>
             )}

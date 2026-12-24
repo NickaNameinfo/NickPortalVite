@@ -15,6 +15,14 @@ import { useNavigate } from "react-router-dom";
 import { getCookie } from "../../JsFiles/CommonFunction.mjs";
 import { CalendarDate, getLocalTimeZone, today } from "@internationalized/date";
 import { ChevronDownIcon } from "../../Components/Icons";
+import { resolveBillListPricing } from "../../utils/billingProductHelpers";
+import {
+  BILL_EXPORT_HEADERS,
+  billExportRow,
+  billMatchesPaymentFilter,
+  resolveBillPayment,
+  type PaymentFilter,
+} from "../../utils/billingPaymentHelpers";
 
 type DatePreset = "all" | "today" | "week" | "month" | "last30" | "custom";
 
@@ -38,6 +46,13 @@ const DISCOUNT_FILTER_OPTIONS = [
   { id: "all", name: "Discount" },
   { id: "with", name: "With discount" },
   { id: "without", name: "No discount" },
+];
+
+const PAYMENT_FILTER_OPTIONS = [
+  { id: "all", name: "All payments" },
+  { id: "cash", name: "Cash" },
+  { id: "online", name: "Online" },
+  { id: "split", name: "Cash + Online" },
 ];
 
 const TAX_FILTER_OPTIONS = [
@@ -107,10 +122,11 @@ function formatMoney(value: number) {
 const BillsList = () => {
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = React.useState("");
-  const [datePreset, setDatePreset] = React.useState<DatePreset>("all");
+  const [datePreset, setDatePreset] = React.useState<DatePreset>("month");
   const [customStartDate, setCustomStartDate] = React.useState<CalendarDate | null>(null);
   const [customEndDate, setCustomEndDate] = React.useState<CalendarDate | null>(null);
   const [invoiceTypeFilter, setInvoiceTypeFilter] = React.useState<Set<string>>(new Set(["all"]));
+  const [paymentFilter, setPaymentFilter] = React.useState<Set<string>>(new Set(["all"]));
   const [discountFilter, setDiscountFilter] = React.useState<Set<string>>(new Set(["all"]));
   const [taxFilter, setTaxFilter] = React.useState<Set<string>>(new Set(["all"]));
   const [minAmount, setMinAmount] = React.useState("");
@@ -134,10 +150,15 @@ const BillsList = () => {
     const min = minAmount.trim() ? Number(minAmount) : null;
     const max = maxAmount.trim() ? Number(maxAmount) : null;
     const invoiceSelected = Array.from(invoiceTypeFilter);
+    const paymentSelected = (Array.from(paymentFilter)[0] ?? "all") as PaymentFilter;
     const discountSelected = Array.from(discountFilter)[0] ?? "all";
     const taxSelected = Array.from(taxFilter)[0] ?? "all";
 
     return billsData
+      .map((bill: any) => ({
+        ...bill,
+        ...resolveBillListPricing(bill),
+      }))
       .filter((bill: any) => {
       if (!billInDateRange(bill, activeStart, activeEnd)) return false;
 
@@ -158,6 +179,8 @@ const BillsList = () => {
       if (!invoiceSelected.includes("all") && !invoiceSelected.includes(invoiceType)) {
         return false;
       }
+
+      if (!billMatchesPaymentFilter(bill, paymentSelected)) return false;
 
       const discount = Number(bill.discount) || 0;
       if (discountSelected === "with" && discount <= 0) return false;
@@ -183,6 +206,7 @@ const BillsList = () => {
     activeEnd,
     searchQuery,
     invoiceTypeFilter,
+    paymentFilter,
     discountFilter,
     taxFilter,
     minAmount,
@@ -190,18 +214,25 @@ const BillsList = () => {
   ]);
 
   const summary = React.useMemo(() => {
-    const totalAmount = filteredBillsData.reduce(
-      (sum: number, bill: any) => sum + (Number(bill.total) || 0),
-      0
+    return filteredBillsData.reduce(
+      (acc: any, bill: any) => {
+        const payment = resolveBillPayment(bill);
+        acc.count += 1;
+        acc.totalAmount += Number(bill.total) || 0;
+        acc.cash += payment.cash;
+        acc.online += payment.online;
+        return acc;
+      },
+      { count: 0, totalAmount: 0, cash: 0, online: 0 }
     );
-    const avg = filteredBillsData.length ? totalAmount / filteredBillsData.length : 0;
-    return { count: filteredBillsData.length, totalAmount, avg };
   }, [filteredBillsData]);
+  summary.avg = summary.count ? summary.totalAmount / summary.count : 0;
 
   const hasActiveFilters =
     searchQuery.trim().length > 0 ||
     datePreset !== "all" ||
     !Array.from(invoiceTypeFilter).includes("all") ||
+    !Array.from(paymentFilter).includes("all") ||
     !Array.from(discountFilter).includes("all") ||
     !Array.from(taxFilter).includes("all") ||
     minAmount.trim().length > 0 ||
@@ -213,10 +244,39 @@ const BillsList = () => {
     setCustomStartDate(null);
     setCustomEndDate(null);
     setInvoiceTypeFilter(new Set(["all"]));
+    setPaymentFilter(new Set(["all"]));
     setDiscountFilter(new Set(["all"]));
     setTaxFilter(new Set(["all"]));
     setMinAmount("");
     setMaxAmount("");
+  };
+
+  const handleExport = async () => {
+    const XLSX = await import("xlsx");
+    const periodLabel = DATE_PRESET_OPTIONS.find((o) => o.id === datePreset)?.label || datePreset;
+    const summarySheet = [
+      ["Metric", "Value"],
+      ["Period", periodLabel],
+      ["Bills", summary.count],
+      ["Total", summary.totalAmount],
+      ["Cash collected", summary.cash],
+      ["Online collected", summary.online],
+    ];
+    const allSheet = [BILL_EXPORT_HEADERS, ...filteredBillsData.map(billExportRow)];
+    const cashSheet = [
+      BILL_EXPORT_HEADERS,
+      ...filteredBillsData.filter((bill: any) => resolveBillPayment(bill).cash > 0).map(billExportRow),
+    ];
+    const onlineSheet = [
+      BILL_EXPORT_HEADERS,
+      ...filteredBillsData.filter((bill: any) => resolveBillPayment(bill).online > 0).map(billExportRow),
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summarySheet), "Summary");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(allSheet), "All bills");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(cashSheet), "Cash report");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(onlineSheet), "Online report");
+    XLSX.writeFile(wb, `billing-list-${datePreset}.xlsx`);
   };
 
   const invoiceTypeLabel = React.useMemo(() => {
@@ -227,6 +287,10 @@ const BillsList = () => {
     }
     return `${selected.length} types`;
   }, [invoiceTypeFilter]);
+
+  const paymentFilterLabel =
+    PAYMENT_FILTER_OPTIONS.find((o) => o.id === Array.from(paymentFilter)[0])?.name ??
+    "Payment";
 
   const discountFilterLabel =
     DISCOUNT_FILTER_OPTIONS.find((o) => o.id === Array.from(discountFilter)[0])?.name ??
@@ -249,6 +313,7 @@ const BillsList = () => {
     "discount",
     "tax",
     "total",
+    "payment",
     "createdAt",
     "actions",
   ];
@@ -262,6 +327,7 @@ const BillsList = () => {
     { name: "Discount", id: "discount", sortable: true },
     { name: "Tax", id: "tax", sortable: true },
     { name: "Total", id: "total", sortable: true },
+    { name: "Payment", id: "payment", sortable: false },
     { name: "Date", id: "createdAt", sortable: true },
     { name: "Action", id: "actions", sortable: false },
   ];
@@ -303,6 +369,30 @@ const BillsList = () => {
               {formatMoney(Number(row[columnKey]) || 0)}
             </span>
           );
+        case "payment": {
+          const payment = resolveBillPayment(row);
+          return (
+            <div className="min-w-[120px]">
+              <Chip
+                size="sm"
+                variant="flat"
+                color={
+                  payment.method === "Online"
+                    ? "primary"
+                    : payment.method === "Cash+Online"
+                      ? "warning"
+                      : "success"
+                }
+              >
+                {payment.method}
+              </Chip>
+              <div className="text-[11px] text-default-500 mt-1 leading-4">
+                {payment.cash > 0 ? <div>Cash {formatMoney(payment.cash)}</div> : null}
+                {payment.online > 0 ? <div>Online {formatMoney(payment.online)}</div> : null}
+              </div>
+            </div>
+          );
+        }
         case "createdAt":
           return (
             <span className="text-sm text-default-600">
@@ -332,9 +422,22 @@ const BillsList = () => {
             Search, filter, and manage invoices and delivery challans
           </p>
         </div>
-        <Button color="primary" onPress={() => navigate("/Billing/Add")} size="md">
-          Add new bill
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="flat" onPress={() => navigate("/Billing/Overview")} size="md">
+            Overview
+          </Button>
+          <Button
+            variant="flat"
+            onPress={handleExport}
+            size="md"
+            isDisabled={!filteredBillsData.length}
+          >
+            Export report
+          </Button>
+          <Button color="primary" onPress={() => navigate("/Billing/Add")} size="md">
+            Add new bill
+          </Button>
+        </div>
       </header>
 
       <div className="rounded-lg border border-default-200 bg-content1 shadow-sm px-2.5 py-2 mb-3">
@@ -398,6 +501,30 @@ const BillsList = () => {
               onSelectionChange={(keys) => setInvoiceTypeFilter(keys as Set<string>)}
             >
               {INVOICE_TYPE_OPTIONS.map((option) => (
+                <DropdownItem key={option.id}>{option.name}</DropdownItem>
+              ))}
+            </DropdownMenu>
+          </Dropdown>
+
+          <Dropdown>
+            <DropdownTrigger>
+              <Button
+                size="sm"
+                variant="flat"
+                className={filterBtnClass}
+                endContent={<ChevronDownIcon className="text-small" />}
+              >
+                {paymentFilterLabel}
+              </Button>
+            </DropdownTrigger>
+            <DropdownMenu
+              disallowEmptySelection
+              aria-label="Payment filter"
+              selectedKeys={paymentFilter}
+              selectionMode="single"
+              onSelectionChange={(keys) => setPaymentFilter(keys as Set<string>)}
+            >
+              {PAYMENT_FILTER_OPTIONS.map((option) => (
                 <DropdownItem key={option.id}>{option.name}</DropdownItem>
               ))}
             </DropdownMenu>
@@ -484,6 +611,10 @@ const BillsList = () => {
             <span className="font-medium text-foreground">{summary.count} bills</span>
             <span>·</span>
             <span>{formatMoney(summary.totalAmount)}</span>
+            <span>·</span>
+            <span>Cash {formatMoney(summary.cash)}</span>
+            <span>·</span>
+            <span>Online {formatMoney(summary.online)}</span>
             {summary.count > 0 ? (
               <>
                 <span>·</span>
@@ -546,6 +677,16 @@ const BillsList = () => {
                     {invoiceTypeLabel}
                   </Chip>
                 ) : null}
+                {!Array.from(paymentFilter).includes("all") ? (
+                  <Chip
+                    size="sm"
+                    variant="flat"
+                    className="h-6"
+                    onClose={() => setPaymentFilter(new Set(["all"]))}
+                  >
+                    {paymentFilterLabel}
+                  </Chip>
+                ) : null}
                 {!Array.from(discountFilter).includes("all") ? (
                   <Chip
                     size="sm"
@@ -582,6 +723,8 @@ const BillsList = () => {
             <div className="flex lg:hidden items-center gap-2 ml-auto text-xs text-default-500 whitespace-nowrap">
               <span className="font-medium text-foreground">{summary.count}</span>
               <span>{formatMoney(summary.totalAmount)}</span>
+              <span>Cash {formatMoney(summary.cash)}</span>
+              <span>Online {formatMoney(summary.online)}</span>
             </div>
           </div>
         )}
@@ -591,6 +734,10 @@ const BillsList = () => {
             <span className="font-medium text-foreground">{summary.count} bills</span>
             <span>·</span>
             <span>{formatMoney(summary.totalAmount)}</span>
+            <span>·</span>
+            <span>Cash {formatMoney(summary.cash)}</span>
+            <span>·</span>
+            <span>Online {formatMoney(summary.online)}</span>
             {summary.count > 0 ? (
               <>
                 <span>·</span>

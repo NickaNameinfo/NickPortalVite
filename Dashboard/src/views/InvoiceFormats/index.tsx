@@ -558,7 +558,8 @@ const InvoiceFormats = () => {
     <thead>
       <tr>
         <th width="20px">S No</th>
-        <th width="180px">Product</th>
+        <th width="180px">Product Code</th>
+        <th>Size</th>
         <th>HSN/SAC</th>
         <th>UOM</th>
         <th>Qty</th>

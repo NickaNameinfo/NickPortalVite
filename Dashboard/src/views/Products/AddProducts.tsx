@@ -1580,6 +1580,19 @@ const AddProducts = () => {
 
     printWindow.document.write(htmlContent);
     printWindow.document.close();
+
+    void updateProducts({
+      id: Number(productId),
+      barcodePrinted: true,
+      barcodePrintedAt: new Date().toISOString(),
+    })
+      .unwrap()
+      .then(() => {
+        productRefetch();
+      })
+      .catch((err: any) => {
+        console.error("Failed to mark barcode as printed", err);
+      });
   };
 
   return (
@@ -1634,8 +1647,17 @@ const AddProducts = () => {
                   size="md"
                   onPress={() => setIsBarcodeModalOpen(true)}
                 >
-                  Print label
+                  {productData?.data?.barcodePrinted ? "Reprint label" : "Print label"}
                 </Button>
+              ) : null}
+              {productId && productData?.data ? (
+                <Chip
+                  size="sm"
+                  variant="flat"
+                  color={productData.data.barcodePrinted ? "success" : "warning"}
+                >
+                  {productData.data.barcodePrinted ? "Barcode printed" : "Barcode not printed"}
+                </Chip>
               ) : null}
               <Button
                 color="primary"

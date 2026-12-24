@@ -10,6 +10,7 @@ import {
   Divider,
   Image,
   Input,
+  Checkbox,
   Select,
   SelectItem,
   Table,
@@ -45,6 +46,7 @@ import { getAuthHeaders } from "../../utils/authHelper.mjs";
 import { websocketClient } from "../../utils/websocketClient";
 import BarcodeScanner from "../../Components/BarcodeScanner/BarcodeScanner";
 import ErrorBoundary from "../../Components/BarcodeScanner/ErrorBoundary";
+import { useHidBarcodeScanner } from "../../hooks/useHidBarcodeScanner";
 
 interface SelectedProduct {
   id: number;
@@ -58,6 +60,7 @@ interface SelectedProduct {
   size?: string;
   weight?: string;
   productId?: number; // Store product ID to access product details
+  productSku?: string;
   sizeUnitSizeMap?: Record<string, { color?: string; size?: string; unitSize: string; qty: string; price: string; discount: string; discountPer: string; total: string; grandTotal: string }>; // Store size pricing map
 }
 
@@ -66,6 +69,16 @@ const lineTotal = (price: number, quantity: number, discountPercent = 0) => {
   const gross = price * quantity;
   return Math.max(0, gross - (gross * pct) / 100);
 };
+
+function catalogDiscountPercent(
+  product: any,
+  sizeData?: { discount?: string | number } | null
+): number {
+  const raw = sizeData?.discount ?? product?.discount ?? product?.discountPercent ?? 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(100, n);
+}
 
 function resolveProductSku(product: any): string {
   const sku = String(product?.productSku ?? "").trim();
@@ -93,7 +106,22 @@ const AddBill = () => {
     watch,
     setValue,
     formState: { errors },
-  } = useForm();
+  } = useForm({
+    defaultValues: {
+      customerName: "",
+      customerEmail: "",
+      customerPhone: "",
+      invoiceType: "Invoice",
+      notes: "",
+      invoiceFormatId: null,
+      discount: 0,
+      tax: 0,
+      payCash: true,
+      payOnline: false,
+      cashAmount: "",
+      onlineAmount: "",
+    },
+  });
 
   const navigate = useNavigate();
   const [addBill, { isLoading: isSubmitting }] = useAddBillMutation();
@@ -201,6 +229,7 @@ const AddBill = () => {
 
     // Use store product price if available, otherwise use product total
     const productPrice = storeProduct.price || product.total || product.price || 0;
+    const discount = catalogDiscountPercent(product);
 
     // Generate a unique ID for this product entry (allows same product with different sizes)
     const uniqueId = selectedProducts.length > 0
@@ -213,11 +242,12 @@ const AddBill = () => {
       photo: product.photo,
       price: productPrice,
       quantity: 1,
-      discount: 0,
-      total: productPrice,
+      discount,
+      total: lineTotal(productPrice, 1, discount),
       size: "",
       weight: "",
       productId: product.id,
+      productSku: resolveProductSku(product),
       sizeUnitSizeMap: sizeUnitSizeMap,
     };
 
@@ -283,6 +313,7 @@ const AddBill = () => {
     const updatedProducts = selectedProducts.map((p) => {
       if (p.id === productId) {
         let newPrice = p.price;
+        let newDiscount = p.discount;
         let actualSizeKey = size.trim(); // Store the actual key from sizeUnitSizeMap
 
         // If size is selected and product has sizeUnitSizeMap, update price based on size
@@ -303,6 +334,7 @@ const AddBill = () => {
               if (sizePrice > 0) {
                 newPrice = sizePrice;
               }
+              newDiscount = catalogDiscountPercent(null, sizeData);
             }
           }
         } else if (!size || size.trim() === '') {
@@ -310,6 +342,7 @@ const AddBill = () => {
           const storeProduct = products.find((sp: any) => sp.product?.id === p.productId);
           if (storeProduct && storeProduct.product) {
             newPrice = storeProduct.price || storeProduct.product.total || storeProduct.product.price || 0;
+            newDiscount = catalogDiscountPercent(storeProduct.product);
           }
           actualSizeKey = ""; // Clear the size
         }
@@ -318,7 +351,8 @@ const AddBill = () => {
           ...p,
           size: actualSizeKey, // Store the actual key (preserving case from sizeUnitSizeMap)
           price: newPrice,
-          total: lineTotal(newPrice, p.quantity, p.discount),
+          discount: newDiscount,
+          total: lineTotal(newPrice, p.quantity, newDiscount),
         };
       }
       return p;
@@ -361,12 +395,17 @@ const AddBill = () => {
     // Try to find in existing products
     const storeProduct = products.find((p: any) => {
       const product = p.product;
-      const sku = resolveProductSku(product);
+      const sku = resolveProductSku(product).toLowerCase();
+      const skuBare = sku.replace(/^sku-/, "");
+      const scanned = productIdToSearch.toLowerCase();
       return (
         product?.id?.toString() === productIdToSearch ||
         p.id?.toString() === productIdToSearch ||
         product?.slug?.toString() === productIdToSearch ||
-        sku.toLowerCase() === productIdToSearch.toLowerCase()
+        sku === scanned ||
+        skuBare === scanned ||
+        String(product?.barcode ?? "").toLowerCase() === scanned ||
+        String(product?.productCode ?? "").toLowerCase() === scanned
       );
     });
 
@@ -388,6 +427,7 @@ const AddBill = () => {
       }
 
       const productPrice = storeProduct.price || product.total || product.price || 0;
+      const discount = catalogDiscountPercent(product);
 
       setSelectedProducts(prev => {
         const uniqueId = prev.length > 0
@@ -400,11 +440,12 @@ const AddBill = () => {
           photo: product.photo,
           price: productPrice,
           quantity: 1,
-          discount: 0,
-          total: productPrice,
+          discount,
+          total: lineTotal(productPrice, 1, discount),
           size: "",
           weight: "",
           productId: product.id,
+          productSku: resolveProductSku(product),
           sizeUnitSizeMap: sizeUnitSizeMap,
         };
 
@@ -451,6 +492,7 @@ const AddBill = () => {
                 }
 
                 const productPrice = matchingStoreProduct.price || product.total || product.price || 0;
+                const discount = catalogDiscountPercent(product);
 
                 setSelectedProducts(prev => {
                   const uniqueId = prev.length > 0
@@ -463,11 +505,12 @@ const AddBill = () => {
                     photo: product.photo,
                     price: productPrice,
                     quantity: 1,
-                    discount: 0,
-                    total: productPrice,
+                    discount,
+                    total: lineTotal(productPrice, 1, discount),
                     size: "",
                     weight: "",
                     productId: product.id,
+                    productSku: resolveProductSku(product),
                     sizeUnitSizeMap: sizeUnitSizeMap,
                   };
 
@@ -499,6 +542,8 @@ const AddBill = () => {
       fetchProductById();
     }
   }, [products]);
+
+  useHidBarcodeScanner(handleBarcodeScanned);
 
   // WebSocket connection for barcode scanning
   React.useEffect(() => {
@@ -538,6 +583,13 @@ const AddBill = () => {
     window.open(scannerUrl, '_blank', 'width=600,height=800');
   };
 
+  const calculateOriginalTotal = () => {
+    return selectedProducts.reduce(
+      (sum, product) => sum + product.price * product.quantity,
+      0
+    );
+  };
+
   const calculateSubtotal = () => {
     return selectedProducts.reduce((sum, product) => sum + product.total, 0);
   };
@@ -561,6 +613,43 @@ const AddBill = () => {
     const subtotal = calculateSubtotal();
     const taxPercent = watch("tax") || 0;
     return (subtotal * taxPercent) / 100;
+  };
+
+  const payCash = watch("payCash");
+  const payOnline = watch("payOnline");
+  const billDiscount = watch("discount") || 0;
+  const billTax = watch("tax") || 0;
+
+  React.useEffect(() => {
+    if (selectedProducts.length === 0) return;
+    const payable = calculateTotal();
+    if (payCash && !payOnline) {
+      setValue("cashAmount", payable.toFixed(2));
+    } else if (payOnline && !payCash) {
+      setValue("onlineAmount", payable.toFixed(2));
+    }
+  }, [selectedProducts, payCash, payOnline, billDiscount, billTax]);
+
+  const [totalDraft, setTotalDraft] = React.useState<string | null>(null);
+
+  const applyDesiredTotal = (desiredTotal: number) => {
+    const subtotal = calculateSubtotal();
+    const taxPercent = Number(watch("tax") || 0);
+    const taxAmount = (subtotal * taxPercent) / 100;
+
+    if (subtotal <= 0) {
+      setValue("discount", 0);
+      return;
+    }
+
+    const maxTotal = subtotal + taxAmount;
+    const minTotal = taxAmount;
+    const clampedTotal = Math.min(maxTotal, Math.max(minTotal, desiredTotal));
+    const discountAmount = subtotal + taxAmount - clampedTotal;
+    const discountPercent = (discountAmount / subtotal) * 100;
+    const rounded =
+      Math.round(Math.min(100, Math.max(0, discountPercent)) * 100) / 100;
+    setValue("discount", rounded, { shouldDirty: true, shouldValidate: true });
   };
 
   // Helper function to update product unitSize (size-specific or default)
@@ -732,14 +821,50 @@ const AddBill = () => {
         size: p.size || "",
         weight: p.weight || "",
         name: p.name || "",
+        productId: p.productId || "",
+        productSku: p.productSku || "",
         photo: p.photo || "",
       })),
       subtotal: calculateSubtotal().toFixed(2),
-      discount: getDiscountAmount().toFixed(2), // Discount amount calculated from percentage
+      discount: (
+        selectedProducts.reduce(
+          (sum, p) => sum + (p.price * p.quantity - p.total),
+          0
+        ) + getDiscountAmount()
+      ).toFixed(2),
       discountPercent: (data.discount || 0).toFixed(2), // Store percentage value
       tax: getTaxAmount().toFixed(2), // Tax amount calculated from percentage
       taxPercent: (data.tax || 0).toFixed(2), // Store percentage value
       total: calculateTotal().toFixed(2),
+      originalAmount: calculateOriginalTotal().toFixed(2),
+      paymentMethod: [
+        data.payCash ? "Cash" : null,
+        data.payOnline ? "Online" : null,
+      ]
+        .filter(Boolean)
+        .join("+") || "Cash",
+      cashAmount: (() => {
+        const payable = calculateTotal();
+        if (data.payCash && !data.payOnline && !Number(data.cashAmount)) {
+          return payable.toFixed(2);
+        }
+        return data.payCash ? Number(data.cashAmount || 0).toFixed(2) : "0.00";
+      })(),
+      onlineAmount: (() => {
+        const payable = calculateTotal();
+        if (data.payOnline && !data.payCash && !Number(data.onlineAmount)) {
+          return payable.toFixed(2);
+        }
+        return data.payOnline ? Number(data.onlineAmount || 0).toFixed(2) : "0.00";
+      })(),
+      paidAmount: (() => {
+        const payable = calculateTotal();
+        let cashAmt = data.payCash ? Number(data.cashAmount || 0) : 0;
+        let onlineAmt = data.payOnline ? Number(data.onlineAmount || 0) : 0;
+        if (data.payCash && !data.payOnline && cashAmt === 0) cashAmt = payable;
+        if (data.payOnline && !data.payCash && onlineAmt === 0) onlineAmt = payable;
+        return (cashAmt + onlineAmt).toFixed(2);
+      })(),
       notes: data.notes || "",
     };
 
@@ -824,23 +949,23 @@ const AddBill = () => {
         </div>
       </div>
 
-      {/* WebSocket Connection Status */}
-      <div className={`mb-4 p-3 rounded-lg border ${isWebSocketConnected
-        ? 'bg-success-50 border-success-200 text-success-700'
-        : 'bg-warning-50 border-warning-200 text-warning-700'
-        }`}>
+      <div className="mb-4 p-3 rounded-lg border bg-success-50 border-success-200 text-success-700">
         <div className="flex items-center gap-2">
-          <div className={`w-3 h-3 rounded-full ${isWebSocketConnected ? 'bg-success' : 'bg-warning'}`}></div>
+          <div className="w-3 h-3 rounded-full bg-success"></div>
           <span className="text-sm font-medium">
-            {isWebSocketConnected
-              ? 'Barcode scanner connected - Scan products to auto-fill'
-              : 'Barcode scanner not connected - Click "Open Scanner" to connect'}
+            Hardware scanner ready — keep this page open and scan a product barcode
           </span>
         </div>
+        <p className="mt-1 text-xs text-success-600">
+          USB, Bluetooth, or 2.4GHz scanners that type like a keyboard work here. Camera scanner is optional.
+        </p>
         {lastScannedBarcode && (
           <div className="mt-2 text-xs font-mono">
             Last scanned: {lastScannedBarcode}
           </div>
+        )}
+        {isWebSocketConnected && (
+          <div className="mt-1 text-xs">Phone camera scanner also connected</div>
         )}
       </div>
 
@@ -1364,6 +1489,15 @@ const AddBill = () => {
                 <h3 className="text-lg font-semibold mb-4">Bill Summary</h3>
                 <div className="space-y-3">
                   <div className="flex justify-between">
+                    <span className="text-default-600">Original product total:</span>
+                    <span className="font-semibold">
+                      ₹{calculateOriginalTotal().toFixed(2)}
+                    </span>
+                  </div>
+                  <p className="text-xs text-default-400 -mt-2">
+                    Without any product or bill discount
+                  </p>
+                  <div className="flex justify-between">
                     <span className="text-default-600">Subtotal:</span>
                     <span className="font-semibold">
                       ₹{calculateSubtotal().toFixed(2)}
@@ -1437,12 +1571,195 @@ const AddBill = () => {
                         </span>
                       </div>
                     )}
-                    <div className="flex justify-between text-lg pt-2 border-t">
-                      <span className="font-semibold">Total:</span>
-                      <span className="font-bold text-primary">
-                        ₹{calculateTotal().toFixed(2)}
-                      </span>
+                    <div className="flex justify-between items-center gap-3 text-lg pt-2 border-t">
+                      <span className="font-semibold shrink-0">Total:</span>
+                      <Input
+                        aria-label="Total amount"
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        size="sm"
+                        variant="bordered"
+                        isDisabled={selectedProducts.length === 0}
+                        startContent={
+                          <span className="text-primary font-bold">₹</span>
+                        }
+                        className="max-w-[180px]"
+                        classNames={{
+                          input:
+                            "text-right font-bold text-primary text-lg",
+                          inputWrapper: "h-10",
+                        }}
+                        value={
+                          totalDraft !== null
+                            ? totalDraft
+                            : calculateTotal().toFixed(2)
+                        }
+                        onFocus={() => {
+                          setTotalDraft(calculateTotal().toFixed(2));
+                        }}
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          setTotalDraft(value);
+                          if (value === "" || value === ".") return;
+                          const numValue = parseFloat(value);
+                          if (!Number.isNaN(numValue)) {
+                            applyDesiredTotal(numValue);
+                          }
+                        }}
+                        onBlur={() => {
+                          if (totalDraft !== null && totalDraft !== "") {
+                            const numValue = parseFloat(totalDraft);
+                            if (!Number.isNaN(numValue)) {
+                              applyDesiredTotal(numValue);
+                            }
+                          }
+                          setTotalDraft(null);
+                        }}
+                      />
                     </div>
+                    <p className="text-xs text-default-400">
+                      Edit total to auto-calculate discount from subtotal
+                    </p>
+                  </div>
+
+                  <Divider />
+
+                  <div className="space-y-3">
+                    <p className="text-sm font-medium">Payment method</p>
+                    <p className="text-xs text-default-400 -mt-2">
+                      Select Cash, Online, or both and enter each amount
+                    </p>
+                    <div className="flex items-center gap-6">
+                      <Controller
+                        name="payCash"
+                        control={control}
+                        render={({ field }) => (
+                          <Checkbox
+                            isSelected={Boolean(field.value)}
+                            onValueChange={(checked) => {
+                              field.onChange(checked);
+                              if (!checked) {
+                                setValue("cashAmount", "");
+                                if (!watch("payOnline")) {
+                                  setValue("payOnline", true);
+                                  setValue("onlineAmount", calculateTotal().toFixed(2));
+                                }
+                              } else if (!watch("payOnline")) {
+                                setValue("cashAmount", calculateTotal().toFixed(2));
+                              }
+                            }}
+                          >
+                            Cash
+                          </Checkbox>
+                        )}
+                      />
+                      <Controller
+                        name="payOnline"
+                        control={control}
+                        render={({ field }) => (
+                          <Checkbox
+                            isSelected={Boolean(field.value)}
+                            onValueChange={(checked) => {
+                              field.onChange(checked);
+                              if (!checked) {
+                                setValue("onlineAmount", "");
+                                if (!watch("payCash")) {
+                                  setValue("payCash", true);
+                                  setValue("cashAmount", calculateTotal().toFixed(2));
+                                }
+                              } else if (!watch("payCash")) {
+                                setValue("onlineAmount", calculateTotal().toFixed(2));
+                              }
+                            }}
+                          >
+                            Online
+                          </Checkbox>
+                        )}
+                      />
+                    </div>
+                    {watch("payCash") ? (
+                      <Controller
+                        name="cashAmount"
+                        control={control}
+                        render={({ field }) => (
+                          <Input
+                            label="Cash amount"
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            placeholder="0.00"
+                            startContent={
+                              <span className="text-default-500 font-medium">₹</span>
+                            }
+                            value={
+                              field.value === "" || field.value == null
+                                ? ""
+                                : String(field.value)
+                            }
+                            onValueChange={field.onChange}
+                            isDisabled={selectedProducts.length === 0}
+                          />
+                        )}
+                      />
+                    ) : null}
+                    {watch("payOnline") ? (
+                      <Controller
+                        name="onlineAmount"
+                        control={control}
+                        render={({ field }) => (
+                          <Input
+                            label="Online amount"
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            placeholder="0.00"
+                            startContent={
+                              <span className="text-default-500 font-medium">₹</span>
+                            }
+                            value={
+                              field.value === "" || field.value == null
+                                ? ""
+                                : String(field.value)
+                            }
+                            onValueChange={field.onChange}
+                            isDisabled={selectedProducts.length === 0}
+                          />
+                        )}
+                      />
+                    ) : null}
+                    {(() => {
+                      const payable = calculateTotal();
+                      const paid =
+                        (watch("payCash") ? Number(watch("cashAmount") || 0) : 0) +
+                        (watch("payOnline") ? Number(watch("onlineAmount") || 0) : 0);
+                      const difference = Math.round((paid - payable) * 100) / 100;
+                      if (selectedProducts.length === 0) return null;
+                      return (
+                        <div className="space-y-1 pt-1">
+                          <div className="flex justify-between text-sm">
+                            <span className="text-default-600">Amount received:</span>
+                            <span className="font-medium">₹{paid.toFixed(2)}</span>
+                          </div>
+                          {difference < 0 && (
+                            <div className="flex justify-between text-sm">
+                              <span className="text-danger">Balance due:</span>
+                              <span className="font-medium text-danger">
+                                ₹{Math.abs(difference).toFixed(2)}
+                              </span>
+                            </div>
+                          )}
+                          {difference > 0 && (
+                            <div className="flex justify-between text-sm">
+                              <span className="text-success">Change:</span>
+                              <span className="font-medium text-success">
+                                ₹{difference.toFixed(2)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </CardBody>

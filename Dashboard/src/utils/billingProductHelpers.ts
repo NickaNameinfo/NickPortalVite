@@ -1,3 +1,5 @@
+import { formatVariantLabel } from "./sizeVariantHelpers";
+
 export type ProductLinePricing = {
   quantity: number;
   actualPrice: number;
@@ -54,6 +56,10 @@ export function resolveProductLinePricing(
   };
 }
 
+function roundMoney(value: number): number {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
+
 export function sumProductLinePricing(
   products: Record<string, unknown>[] = [],
   fallbackGstRate = 0
@@ -75,6 +81,131 @@ export function sumProductLinePricing(
       totalNet: 0,
     }
   );
+}
+
+/**
+ * Bills store an invoice-level discount amount separately from line-item %.
+ * Spread that amount across products so Disc %, Disc Price, and GST totals match the bill.
+ */
+export function applyBillLevelDiscountToProducts(
+  products: Record<string, unknown>[] = [],
+  billDiscountAmount = 0,
+  fallbackGstRate = 0
+): Record<string, unknown>[] {
+  if (!products.length) return products;
+  const extraDiscount = roundMoney(billDiscountAmount);
+  if (extraDiscount <= 0) return products;
+
+  const lines = products.map((product) =>
+    resolveProductLinePricing(product, fallbackGstRate)
+  );
+  const taxableBase = roundMoney(
+    lines.reduce((sum, line) => sum + line.amount, 0)
+  );
+  if (taxableBase <= 0) return products;
+
+  const extraClamped = Math.min(extraDiscount, taxableBase);
+  let remaining = extraClamped;
+
+  return products.map((product, index) => {
+    const line = lines[index];
+    const isLast = index === products.length - 1;
+    const share = isLast
+      ? remaining
+      : roundMoney((line.amount / taxableBase) * extraClamped);
+    remaining = roundMoney(remaining - share);
+
+    const actualAmount = roundMoney(line.actualPrice * line.quantity);
+    const newAmount = Math.max(0, roundMoney(line.amount - share));
+    const newDiscountPercent =
+      actualAmount > 0
+        ? Math.min(100, Math.max(0, ((actualAmount - newAmount) / actualAmount) * 100))
+        : 0;
+
+    return {
+      ...product,
+      discount: newDiscountPercent,
+      discountPercent: newDiscountPercent,
+      total: newAmount,
+    };
+  });
+}
+
+export function parseBillProducts(products: unknown): Record<string, unknown>[] {
+  if (Array.isArray(products)) return products as Record<string, unknown>[];
+  if (typeof products === "string" && products.trim()) {
+    try {
+      const parsed = JSON.parse(products);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+/**
+ * bill.discount is either extra-only (legacy) or line + extra (newer saves).
+ * Return only the extra amount so it is not applied twice on top of line discounts.
+ */
+export function resolveExtraBillDiscount(
+  products: Record<string, unknown>[] = [],
+  storedDiscount = 0,
+  fallbackGstRate = 0
+): number {
+  const stored = roundMoney(storedDiscount);
+  if (stored <= 0) return 0;
+
+  const lineDiscount = roundMoney(
+    sumProductLinePricing(products, fallbackGstRate).totalDiscountAmount
+  );
+
+  if (Math.abs(stored - lineDiscount) <= 0.02) return 0;
+  if (stored > lineDiscount) return roundMoney(stored - lineDiscount);
+  return stored;
+}
+
+export function getBillProductsWithDiscounts(
+  bill: Record<string, unknown> = {},
+  fallbackGstRate = 0
+): Record<string, unknown>[] {
+  const products = parseBillProducts(bill.products);
+  const extra = resolveExtraBillDiscount(
+    products,
+    Number(bill.discount) || 0,
+    fallbackGstRate
+  );
+  return applyBillLevelDiscountToProducts(products, extra, fallbackGstRate);
+}
+
+export function resolveBillListPricing(bill: Record<string, unknown> = {}) {
+  const products = parseBillProducts(bill.products);
+  const storedSubtotal = Number(bill.subtotal) || 0;
+  const storedDiscount = Number(bill.discount) || 0;
+  const tax = Number(bill.tax) || 0;
+  const storedTotal = Number(bill.total) || 0;
+  const fallbackGstRate = Number(bill.taxPercent) || 0;
+
+  if (!products.length) {
+    return {
+      subtotal: storedSubtotal,
+      discount: storedDiscount,
+      tax,
+      total: storedTotal,
+    };
+  }
+
+  const discountedProducts = getBillProductsWithDiscounts(bill, fallbackGstRate);
+  const totals = sumProductLinePricing(discountedProducts, fallbackGstRate);
+  const subtotal = roundMoney(totals.totalActualPrice);
+  const discount = roundMoney(totals.totalDiscountAmount);
+
+  return {
+    subtotal: subtotal > 0 ? subtotal : storedSubtotal,
+    discount,
+    tax,
+    total: roundMoney(Math.max(0, (subtotal > 0 ? subtotal : storedSubtotal) - discount + tax)),
+  };
 }
 
 export function productTableIncludesGstSplit(html = ""): boolean {
@@ -136,6 +267,18 @@ export function upgradeInvoiceFormatHtml(html = ""): string {
 
   next = applyProductTableFontSize(next);
 
+  next = next.replace(/<table[\s\S]*?<\/table>/gi, (table) => {
+    const isProductTable =
+      /class=["'][^"']*product-table/i.test(table) ||
+      /<th[^>]*>\s*HSN/i.test(table) ||
+      /<th[^>]*>\s*Actual\s*Price/i.test(table);
+    if (!isProductTable) return table;
+    return table.replace(
+      /<th([^>]*)>\s*(?:Product(?:\s*Name)?|ITEM)\s*<\/th>/gi,
+      "<th$1>Product Code</th>"
+    );
+  });
+
   return next;
 }
 
@@ -193,14 +336,72 @@ export function patchInvoiceTotalsTable(
   return next;
 }
 
+export function formatBillProductSize(product: Record<string, unknown> = {}): string {
+  const raw = String(product.size ?? product.selectedSize ?? "").trim();
+  if (!raw) return "";
+  return formatVariantLabel(raw).trim();
+}
+
+export type ProductCodeCatalogItem = {
+  id?: number | string;
+  productSku?: string;
+  name?: string;
+};
+
+export function formatBillProductCode(
+  product: Record<string, unknown> = {},
+  index = 0,
+  catalog: ProductCodeCatalogItem[] = []
+): string {
+  const direct = String(
+    product.productSku ?? product.sku ?? product.productCode ?? ""
+  ).trim();
+  if (direct) return direct;
+
+  const productId = Number(product.productId ?? 0);
+  const name = String(product.productName ?? product.name ?? "").trim().toLowerCase();
+  const match = catalog.find((item) => {
+    if (productId && Number(item.id) === productId) return true;
+    const itemName = String(item.name ?? "").trim().toLowerCase();
+    return Boolean(name && itemName && itemName === name);
+  });
+  if (match) {
+    const sku = String(match.productSku ?? "").trim();
+    if (sku) return sku;
+    if (match.id != null && String(match.id).trim() !== "") {
+      return `SKU-${match.id}`;
+    }
+  }
+
+  if (productId) return `SKU-${productId}`;
+  return String(product.productName ?? product.name ?? "").trim() || `Product ${index + 1}`;
+}
+
+export function attachBillProductCodes(
+  products: Record<string, unknown>[] = [],
+  catalog: ProductCodeCatalogItem[] = []
+): Record<string, unknown>[] {
+  return products.map((product, index) => ({
+    ...product,
+    productSku: formatBillProductCode(product, index, catalog),
+  }));
+}
+
+export function formatBillProductDisplayName(
+  product: Record<string, unknown> = {},
+  index = 0
+): string {
+  return formatBillProductCode(product, index);
+}
+
 export function buildGstProductRowHtml(
   product: Record<string, unknown>,
   index: number,
   fallbackGstRate = 0,
   includeGstSplit = true
 ): string {
-  const productName =
-    String(product.productName ?? product.name ?? "") || `Product ${index + 1}`;
+  const productName = formatBillProductCode(product, index);
+  const sizeLabel = formatBillProductSize(product);
   const hsnSac = String(product.hsnSac ?? product.hsn ?? product.sac ?? "");
   const uom = String(product.uom ?? product.unit ?? "NOS");
   const line = resolveProductLinePricing(product, fallbackGstRate);
@@ -216,6 +417,7 @@ export function buildGstProductRowHtml(
     <tr>
       <td>${index + 1}</td>
       <td class="text-left">${productName}</td>
+      <td>${sizeLabel ? sizeLabel.toUpperCase() : "-"}</td>
       <td>${hsnSac}</td>
       <td>${uom}</td>
       <td>${line.quantity}</td>
@@ -257,7 +459,8 @@ export function buildGstProductTableHtml(
     <thead>
       <tr>
         <th width="20px">S No</th>
-        <th width="180px">Product</th>
+        <th width="180px">Product Code</th>
+        <th>Size</th>
         <th>HSN/SAC</th>
         <th>UOM</th>
         <th>Qty</th>

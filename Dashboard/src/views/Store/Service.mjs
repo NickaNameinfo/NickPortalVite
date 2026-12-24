@@ -57,7 +57,7 @@ export const StoreApi = createApi({
     }),
     getStoresProductByID: builder.query({
       query: (id) => ({
-        url: `/store/product/admin/getAllProductById/${id}`,
+        url: `/store/product/admin/getAllProductById/${id}?nocache=${Date.now()}`,
         method: "GET",
       }),
     }),

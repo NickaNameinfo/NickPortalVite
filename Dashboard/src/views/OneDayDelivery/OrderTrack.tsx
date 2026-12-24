@@ -1,10 +1,21 @@
 import React from "react";
 import { Link, useParams } from "react-router-dom";
-import { Card, CardBody, Chip, Button, Input, Spinner } from "@nextui-org/react";
+import {
+  Card,
+  CardBody,
+  Chip,
+  Button,
+  Input,
+  Spinner,
+  Select,
+  SelectItem,
+  Textarea,
+} from "@nextui-org/react";
 import {
   useTrackOneDayOrderQuery,
   useSendDeliveryOtpMutation,
   useCompleteOneDayOrderMutation,
+  useUpdateOneDayRefundStatusMutation,
 } from "./Service.mjs";
 import { formatAppDateTime } from "../../utils/dateTime.mjs";
 
@@ -17,6 +28,24 @@ const STATUS_COLORS: Record<string, "default" | "primary" | "success" | "warning
   failed: "danger",
   cancelled: "danger",
 };
+
+const REFUND_COLORS: Record<string, "default" | "primary" | "success" | "warning" | "danger"> = {
+  none: "default",
+  requested: "warning",
+  processing: "primary",
+  refunded: "success",
+  rejected: "danger",
+};
+
+const REFUND_PIPELINE = ["requested", "processing", "refunded"];
+
+const REFUND_STATUSES = [
+  { key: "none", label: "None" },
+  { key: "requested", label: "Requested" },
+  { key: "processing", label: "Processing" },
+  { key: "refunded", label: "Refunded" },
+  { key: "rejected", label: "Rejected" },
+];
 
 const PIPELINE = ["placed", "assigned", "picked_up", "out_for_delivery", "delivered"];
 
@@ -47,14 +76,26 @@ function formatStatusLabel(status: string) {
 
 const OrderTrack = () => {
   const { orderId } = useParams();
-  const { data, isLoading, refetch } = useTrackOneDayOrderQuery(orderId, {
+  const { data, isLoading, isError, refetch } = useTrackOneDayOrderQuery(orderId, {
     skip: !orderId,
     pollingInterval: 10000,
   });
   const [sendOtp, { isLoading: sendingOtp }] = useSendDeliveryOtpMutation();
   const [completeOrder, { isLoading: completing }] = useCompleteOneDayOrderMutation();
+  const [updateRefund, { isLoading: savingRefund }] = useUpdateOneDayRefundStatusMutation();
   const [otp, setOtp] = React.useState("");
-  const [devOtp, setDevOtp] = React.useState("");
+  const [refundStatusEdit, setRefundStatusEdit] = React.useState("none");
+  const [refundNoteEdit, setRefundNoteEdit] = React.useState("");
+
+  React.useEffect(() => {
+    const next = data?.data;
+    const nextOrder = next?.order;
+    if (!nextOrder) return;
+    setRefundStatusEdit(
+      String(next?.refundStatus || nextOrder.refundStatus || "none").toLowerCase()
+    );
+    setRefundNoteEdit(String(next?.refundNote || nextOrder.refundNote || ""));
+  }, [data]);
 
   if (isLoading) {
     return (
@@ -66,6 +107,17 @@ const OrderTrack = () => {
 
   const track = data?.data;
   const order = track?.order;
+
+  if (isError || !order) {
+    return (
+      <div className="p-8 text-center max-w-lg mx-auto">
+        <p className="text-slate-600 mb-4">Could not load order tracking.</p>
+        <Button as={Link} to="/OneDay/Orders" variant="flat" color="primary">
+          Back to orders
+        </Button>
+      </div>
+    );
+  }
   const events = track?.events || [];
   const currentStatus = order?.oneDayStatus || "placed";
   const currentIdx = PIPELINE.indexOf(currentStatus);
@@ -74,9 +126,13 @@ const OrderTrack = () => {
   const deliveryCharge = Number(order?.deliveryCharge ?? 0);
   const grandTotal = Number(order?.grandtotal ?? 0);
 
+  const refundStatus = String(
+    track?.refundStatus || order?.refundStatus || "none"
+  ).toLowerCase();
+  const refundIdx = REFUND_PIPELINE.indexOf(refundStatus);
+
   const handleSendOtp = async () => {
     const res = await sendOtp(orderId).unwrap();
-    if (res.devOtp) setDevOtp(res.devOtp);
     alert(res.message || "OTP sent to customer app");
     refetch();
   };
@@ -91,14 +147,46 @@ const OrderTrack = () => {
     }
   };
 
+  const handleSaveRefund = async () => {
+    try {
+      await updateRefund({
+        orderId,
+        refundStatus: refundStatusEdit,
+        refundNote: refundNoteEdit,
+      }).unwrap();
+      refetch();
+      alert("Return / refund status updated");
+    } catch (e: any) {
+      alert(e?.data?.message || "Could not update refund status");
+    }
+  };
+
   return (
     <div className="p-4 sm:p-6 max-w-2xl mx-auto min-h-screen bg-gradient-to-b from-slate-50 to-white">
-      <Link to="/OneDay/Orders" className="text-sm text-primary hover:underline">
-        ← Back to one-day orders
-      </Link>
-      <h1 className="text-2xl font-bold text-slate-900 mt-2 mb-1">Order #{orderId} — Track</h1>
-      {track?.product?.name && (
-        <p className="text-sm text-slate-500 mb-4">{track.product.name}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div>
+          <Link to="/OneDay/Orders" className="text-sm text-primary hover:underline">
+            ← Back to one-day orders
+          </Link>
+          <h1 className="text-2xl font-bold text-slate-900 mt-2 mb-1">Order #{orderId} — Track</h1>
+          {track?.product?.name && (
+            <p className="text-sm text-slate-500 m-0">{track.product.name}</p>
+          )}
+        </div>
+        <Button size="sm" variant="flat" color="primary" onPress={() => refetch()}>
+          Refresh
+        </Button>
+      </div>
+
+      {currentStatus === "cancelled" && (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-4 mb-4">
+          <p className="text-red-800 font-semibold m-0">This order was cancelled</p>
+          {refundStatus === "requested" && (
+            <p className="text-xs text-red-700 m-0 mt-1">
+              Customer requested a refund. Update it in Return tracking below.
+            </p>
+          )}
+        </div>
       )}
 
       <Card className="mb-4 border border-emerald-200 shadow-sm">
@@ -110,6 +198,7 @@ const OrderTrack = () => {
             </Chip>
           </div>
 
+          {currentStatus !== "cancelled" && (
           <div className="flex items-center justify-between gap-1 overflow-x-auto pb-1">
             {PIPELINE.map((step, idx) => {
               const done = currentIdx >= 0 && idx <= currentIdx;
@@ -132,6 +221,7 @@ const OrderTrack = () => {
               );
             })}
           </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div className="rounded-lg bg-slate-50 p-3">
@@ -166,6 +256,77 @@ const OrderTrack = () => {
               {order.assignedEmployee.phone ? ` (${order.assignedEmployee.phone})` : ""}
             </p>
           )}
+        </CardBody>
+      </Card>
+
+      <Card className="mb-4 border border-amber-200 shadow-sm">
+        <CardBody className="gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold m-0">Return / refund tracking</h2>
+            <Chip
+              size="sm"
+              color={REFUND_COLORS[refundStatus] || "default"}
+              variant="flat"
+              className="capitalize"
+            >
+              {refundStatus}
+            </Chip>
+          </div>
+          {refundStatus !== "none" && refundStatus !== "rejected" && (
+            <div className="flex items-center justify-between gap-1 overflow-x-auto pb-1">
+              {REFUND_PIPELINE.map((step, idx) => {
+                const done = refundIdx >= 0 && idx <= refundIdx;
+                const active = step === refundStatus;
+                return (
+                  <div key={step} className="flex-1 min-w-[70px] text-center">
+                    <div
+                      className={`mx-auto w-3 h-3 rounded-full mb-1 ${
+                        done ? "bg-amber-500" : "bg-slate-200"
+                      } ${active ? "ring-2 ring-amber-300 ring-offset-1" : ""}`}
+                    />
+                    <p
+                      className={`text-[10px] capitalize m-0 ${
+                        done ? "text-amber-800 font-medium" : "text-slate-400"
+                      }`}
+                    >
+                      {formatStatusLabel(step)}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {(track?.refundNote || order?.refundNote) && (
+            <p className="text-sm text-slate-600 m-0">
+              Note: {track?.refundNote || order?.refundNote}
+            </p>
+          )}
+          {(track?.refundedAt || order?.refundedAt) && (
+            <p className="text-xs text-slate-500 m-0">
+              Refunded {formatAppDateTime(track?.refundedAt || order?.refundedAt)}
+            </p>
+          )}
+          <Select
+            label="Refund status"
+            selectedKeys={[refundStatusEdit]}
+            onSelectionChange={(keys) =>
+              setRefundStatusEdit(String(Array.from(keys)[0] || "none"))
+            }
+          >
+            {REFUND_STATUSES.map((item) => (
+              <SelectItem key={item.key}>{item.label}</SelectItem>
+            ))}
+          </Select>
+          <Textarea
+            label="Return / refund note"
+            minRows={2}
+            value={refundNoteEdit}
+            onChange={(e) => setRefundNoteEdit(e.target.value)}
+            placeholder="Customer reason or store response"
+          />
+          <Button color="warning" variant="flat" onPress={handleSaveRefund} isLoading={savingRefund}>
+            Update return status
+          </Button>
         </CardBody>
       </Card>
 
@@ -204,6 +365,9 @@ const OrderTrack = () => {
       <Card className="mb-4 shadow-sm">
         <CardBody>
           <h2 className="font-semibold mb-3 m-0">Timeline</h2>
+          {events.length === 0 ? (
+            <p className="text-sm text-slate-500 m-0">No tracking events yet.</p>
+          ) : (
           <ul className="space-y-3 m-0 p-0 list-none">
             {events.map((ev: any) => (
               <li key={ev.id} className="flex gap-3">
@@ -218,6 +382,7 @@ const OrderTrack = () => {
               </li>
             ))}
           </ul>
+          )}
         </CardBody>
       </Card>
 
@@ -231,7 +396,6 @@ const OrderTrack = () => {
             <Button onPress={handleSendOtp} isLoading={sendingOtp} color="warning" variant="flat">
               Send OTP to customer app
             </Button>
-            {devOtp && <p className="text-sm text-amber-700 m-0">Dev OTP: {devOtp}</p>}
             <Input
               label="OTP from customer"
               value={otp}

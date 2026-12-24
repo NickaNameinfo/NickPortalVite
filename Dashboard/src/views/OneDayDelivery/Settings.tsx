@@ -149,7 +149,7 @@ function createDefaultWorkingHours(): WorkingHoursForm {
 }
 
 function getMaxSlabKm(slabs: DeliverySlab[]) {
-  if (!slabs?.length) return 0;
+  if (!Array.isArray(slabs) || slabs.length === 0) return 0;
   return Math.max(...slabs.map((s) => Number(s.toKm) || 0));
 }
 
@@ -223,8 +223,7 @@ const OneDaySettings = () => {
   const [returnPolicyFile, setReturnPolicyFile] = React.useState<File | null>(null);
   const [qrPreviewUrl, setQrPreviewUrl] = React.useState<string | null>(null);
   const [returnPolicyPreviewUrl, setReturnPolicyPreviewUrl] = React.useState<string | null>(null);
-
-  const autoSyncedRadiusRef = React.useRef(false);
+  const [locating, setLocating] = React.useState(false);
 
   React.useEffect(() => {
     return () => {
@@ -236,41 +235,15 @@ const OneDaySettings = () => {
   }, [qrPreviewUrl, returnPolicyPreviewUrl]);
 
   React.useEffect(() => {
-    if (!data?.data || !storeId || autoSyncedRadiusRef.current) return;
-    const normalizedSlabs = normalizeSlabs(data.data.deliveryChargeSlabs);
-    const maxSlabKm = getMaxSlabKm(normalizedSlabs);
-    const savedRadius = Number(data.data.maxDeliveryRadiusKm) || 10;
-    if (maxSlabKm <= savedRadius) return;
-
-    autoSyncedRadiusRef.current = true;
-    const payload = {
-      ...data.data,
-      deliveryChargeSlabs: normalizedSlabs,
-      holidayDates: normalizeHolidayDates(data.data.holidayDates),
-      workingHours: data.data.workingHours,
-      maxDeliveryRadiusKm: maxSlabKm,
-      storeLatitude: data.data.storeLatitude ? Number(data.data.storeLatitude) : null,
-      storeLongitude: data.data.storeLongitude ? Number(data.data.storeLongitude) : null,
-    };
-    updateSettings({ storeId, ...payload })
-      .unwrap()
-      .then(() => refetch())
-      .catch(() => {
-        autoSyncedRadiusRef.current = false;
-      });
-  }, [data?.data, storeId, updateSettings, refetch]);
-
-  React.useEffect(() => {
     if (data?.data) {
       const normalizedSlabs = normalizeSlabs(data.data.deliveryChargeSlabs);
-      const maxSlabKm = getMaxSlabKm(normalizedSlabs);
       const savedRadius = Number(data.data.maxDeliveryRadiusKm) || 10;
       setForm({
         ...data.data,
         deliveryChargeSlabs: normalizedSlabs,
         holidayDates: normalizeHolidayDates(data.data.holidayDates),
         workingHours: normalizeWorkingHours(data.data.workingHours),
-        maxDeliveryRadiusKm: Math.max(savedRadius, maxSlabKm),
+        maxDeliveryRadiusKm: savedRadius,
       });
       setQrPreviewUrl(data.data.oneDayPaymentQrUrl || null);
       setReturnPolicyPreviewUrl(data.data.oneDayReturnPolicyUrl || null);
@@ -279,10 +252,13 @@ const OneDaySettings = () => {
 
   const set = (k: string, v: any) => setForm((f: any) => ({ ...f, [k]: v }));
 
-  const slabs: DeliverySlab[] = form.deliveryChargeSlabs ?? DEFAULT_SLABS;
-  const holidayDates: string[] = form.holidayDates ?? [];
-  const workingHours: WorkingHoursForm =
-    form.workingHours ?? createDefaultWorkingHours();
+  const slabs: DeliverySlab[] = Array.isArray(form.deliveryChargeSlabs)
+    ? form.deliveryChargeSlabs
+    : DEFAULT_SLABS;
+  const holidayDates: string[] = Array.isArray(form.holidayDates)
+    ? form.holidayDates
+    : [];
+  const workingHours: WorkingHoursForm = normalizeWorkingHours(form.workingHours);
 
   const syncSlabs = (nextSlabs: DeliverySlab[]) => {
     const maxSlabKm = getMaxSlabKm(nextSlabs);
@@ -341,10 +317,35 @@ const OneDaySettings = () => {
   };
 
   const maxSlabKm = getMaxSlabKm(slabs);
-  const effectiveMaxRadius = Math.max(
-    Number(form.maxDeliveryRadiusKm) || 0,
-    maxSlabKm
-  );
+
+  const fillFromCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      alert("Geolocation is not supported in this browser.");
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const latitude = Number(position.coords.latitude.toFixed(6));
+        const longitude = Number(position.coords.longitude.toFixed(6));
+        setForm((f: any) => ({
+          ...f,
+          storeLatitude: latitude,
+          storeLongitude: longitude,
+        }));
+        setLocating(false);
+      },
+      (err) => {
+        setLocating(false);
+        if (err?.code === 1) {
+          alert("Location permission denied. Allow location access and try again.");
+          return;
+        }
+        alert(err?.message || "Could not get current location");
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  };
 
   const onSave = async () => {
     try {
@@ -357,6 +358,18 @@ const OneDaySettings = () => {
           alert("Delivery charge cannot be negative.");
           return;
         }
+      }
+
+      const typedRadius = Number(form.maxDeliveryRadiusKm);
+      if (!Number.isFinite(typedRadius) || typedRadius <= 0) {
+        alert("Enter a valid max delivery radius.");
+        return;
+      }
+      if (typedRadius < maxSlabKm) {
+        alert(
+          `Max delivery radius must be at least ${maxSlabKm} km (your furthest distance slab).`
+        );
+        return;
       }
 
       let oneDayPaymentQrUrl = form.oneDayPaymentQrUrl || null;
@@ -408,16 +421,12 @@ const OneDaySettings = () => {
         oneDayReturnPolicyUrl = res.fileUrl;
       }
 
-      const maxSlabKm = getMaxSlabKm(slabs);
       const payload = {
         ...form,
         deliveryChargeSlabs: slabs,
         holidayDates,
         workingHours: workingHoursToPayload(workingHours),
-        maxDeliveryRadiusKm: Math.max(
-          Number(form.maxDeliveryRadiusKm) || 0,
-          maxSlabKm
-        ),
+        maxDeliveryRadiusKm: typedRadius,
         storeLatitude: form.storeLatitude ? Number(form.storeLatitude) : null,
         storeLongitude: form.storeLongitude ? Number(form.storeLongitude) : null,
         oneDayPaymentQrUrl,
@@ -518,10 +527,15 @@ const OneDaySettings = () => {
             <Input
               label="Max delivery radius (km)"
               type="number"
-              description={`Matches your furthest distance slab (up to ${maxSlabKm} km). Save after changing slabs.`}
-              value={String(effectiveMaxRadius || 10)}
-              isReadOnly
-              classNames={{ input: "text-default-700" }}
+              min={0}
+              step="0.1"
+              description={
+                maxSlabKm > 0
+                  ? `Must be at least your furthest distance slab (${maxSlabKm} km). You can set a larger coverage area.`
+                  : "How far from the store you will deliver."
+              }
+              value={String(form.maxDeliveryRadiusKm ?? "")}
+              onChange={(e) => set("maxDeliveryRadiusKm", e.target.value)}
             />
             <Input
               label="Cutoff time"
@@ -533,12 +547,39 @@ const OneDaySettings = () => {
               label="Store latitude"
               value={String(form.storeLatitude ?? "")}
               onChange={(e) => set("storeLatitude", e.target.value)}
+              placeholder="e.g. 13.082700"
             />
             <Input
               label="Store longitude"
               value={String(form.storeLongitude ?? "")}
               onChange={(e) => set("storeLongitude", e.target.value)}
+              placeholder="e.g. 80.270700"
             />
+            <div className="md:col-span-2 flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="flat"
+                color="primary"
+                isLoading={locating}
+                onPress={fillFromCurrentLocation}
+              >
+                Get current location
+              </Button>
+              {form.storeLatitude && form.storeLongitude ? (
+                <a
+                  href={`https://www.google.com/maps?q=${form.storeLatitude},${form.storeLongitude}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-sm text-primary underline"
+                >
+                  Open in Maps
+                </a>
+              ) : (
+                <span className="text-xs text-default-500">
+                  Fills latitude and longitude from this device's GPS
+                </span>
+              )}
+            </div>
             <Input
               label="Same-day promise text"
               value={form.sameDayPromiseText || ""}
@@ -676,7 +717,7 @@ const OneDaySettings = () => {
                     className="grid grid-cols-1 sm:grid-cols-[140px_1fr_1fr] gap-3 items-center p-3 rounded-lg bg-default-50"
                   >
                     <Switch
-                      isSelected={day.enabled}
+                      isSelected={!!day?.enabled}
                       onValueChange={(v) => updateWorkingDay(key, "enabled", v)}
                     >
                       {label}
@@ -685,16 +726,16 @@ const OneDaySettings = () => {
                       label="Opens at"
                       type="time"
                       size="sm"
-                      value={day.open}
-                      isDisabled={!day.enabled}
+                      value={day?.open || "09:00"}
+                      isDisabled={!day?.enabled}
                       onChange={(e) => updateWorkingDay(key, "open", e.target.value)}
                     />
                     <Input
                       label="Closes at"
                       type="time"
                       size="sm"
-                      value={day.close}
-                      isDisabled={!day.enabled}
+                      value={day?.close || "21:00"}
+                      isDisabled={!day?.enabled}
                       onChange={(e) => updateWorkingDay(key, "close", e.target.value)}
                     />
                   </div>

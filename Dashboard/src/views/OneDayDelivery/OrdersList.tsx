@@ -26,6 +26,7 @@ import {
 import { formatAppTime } from "../../utils/dateTime.mjs";
 import { ONE_DAY_PERIOD_OPTIONS } from "./periodFilter";
 import { OrderInvoiceActions } from "../../Components/OrderInvoiceActions";
+import { SearchIcon } from "../../Components/Icons";
 
 const STATUS_COLORS: Record<string, "default" | "primary" | "success" | "warning" | "danger"> = {
   placed: "warning",
@@ -36,6 +37,48 @@ const STATUS_COLORS: Record<string, "default" | "primary" | "success" | "warning
   failed: "danger",
   cancelled: "danger",
 };
+
+const REFUND_COLORS: Record<string, "default" | "primary" | "success" | "warning" | "danger"> = {
+  none: "default",
+  requested: "warning",
+  processing: "primary",
+  refunded: "success",
+  rejected: "danger",
+};
+
+const FULL_WIDTH_SELECT = {
+  base: "w-full max-w-none",
+  trigger: "w-full min-h-10",
+  mainWrapper: "w-full",
+};
+
+const FULL_WIDTH_INPUT = {
+  base: "w-full max-w-none",
+  inputWrapper: "w-full min-h-10",
+  mainWrapper: "w-full",
+};
+
+function DateFilterField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="flex min-w-0 flex-1 flex-col gap-1.5">
+      <span className="text-xs font-medium text-slate-600">{label}</span>
+      <input
+        type="date"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-10 w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-800 outline-none transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20"
+      />
+    </label>
+  );
+}
 
 function formatAddress(addr: any): string[] {
   if (!addr) return ["—"];
@@ -81,56 +124,74 @@ function OrderRow({
   const deliveryCharge = Number(order.deliveryCharge ?? 0);
   const grandTotal = Number(order.grandtotal ?? 0);
   const status = order.oneDayStatus || "placed";
+  const refundStatus = String(order.refundStatus || "none").toLowerCase();
+  const hasRefund = refundStatus !== "none";
 
   return (
-    <div className="rounded-xl border border-emerald-200 bg-white shadow-sm mb-3 overflow-hidden">
-      <div className="px-4 py-3 bg-emerald-50/40">
-        <div className="flex items-start gap-3 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className={`shrink-0 w-7 h-7 rounded-lg border border-emerald-200 bg-white flex items-center justify-center transition-transform ${expanded ? "rotate-180" : ""}`}
-            aria-label="Toggle details"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M6 9l6 6 6-6" />
-            </svg>
-          </button>
+    <div
+      className={`rounded-xl border bg-white shadow-sm mb-3 overflow-hidden ${
+        refundStatus === "requested" ? "border-amber-300" : "border-emerald-200"
+      }`}
+    >
+      <div className="px-3 sm:px-4 py-3 bg-emerald-50/40">
+        <div className="flex flex-col sm:flex-row sm:items-start gap-3">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className={`shrink-0 w-7 h-7 rounded-lg border border-emerald-200 bg-white flex items-center justify-center transition-transform ${expanded ? "rotate-180" : ""}`}
+              aria-label="Toggle details"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
 
-          <div className="flex-1 min-w-[200px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-slate-900">#{order.id}</span>
-              <span className="text-slate-500 text-sm">
-                {order.product?.name || "Product"} · Qty {order.qty}
-              </span>
-              <Chip size="sm" color={STATUS_COLORS[status] || "default"} className="capitalize">
-                {status.replace(/_/g, " ")}
-              </Chip>
+            <div className="flex-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span className="font-semibold text-slate-900">#{order.id}</span>
+                <span className="text-slate-500 text-sm truncate max-w-[140px] sm:max-w-none">
+                  {order.product?.name || "Product"} · Qty {order.qty}
+                </span>
+                <Chip size="sm" color={STATUS_COLORS[status] || "default"} className="capitalize">
+                  {status.replace(/_/g, " ")}
+                </Chip>
+                {hasRefund && (
+                  <Chip
+                    size="sm"
+                    color={REFUND_COLORS[refundStatus] || "default"}
+                    variant="flat"
+                    className="capitalize"
+                  >
+                    Refund: {refundStatus.replace(/_/g, " ")}
+                  </Chip>
+                )}
+              </div>
+              <p className="text-sm text-slate-600 mt-1 m-0 break-words">
+                Customer {order.custId} · {order.distanceKm != null ? `${Number(order.distanceKm).toFixed(2)} km` : "—"} ·{" "}
+                <span className="font-semibold text-slate-800">₹{grandTotal.toLocaleString("en-IN")}</span>
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5 m-0 line-clamp-2 sm:truncate sm:max-w-xl">
+                {addressLines[0]}
+                {addressLines[1] ? ` · ${addressLines[1]}` : ""}
+              </p>
             </div>
-            <p className="text-sm text-slate-600 mt-1 m-0">
-              Customer {order.custId} · {order.distanceKm != null ? `${Number(order.distanceKm).toFixed(2)} km` : "—"} ·{" "}
-              <span className="font-semibold text-slate-800">₹{grandTotal.toLocaleString("en-IN")}</span>
-            </p>
-            <p className="text-xs text-slate-500 mt-0.5 m-0 truncate max-w-xl">
-              {addressLines[0]}
-              {addressLines[1] ? ` · ${addressLines[1]}` : ""}
-            </p>
           </div>
 
-          <div className="flex flex-wrap gap-1">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-1.5 sm:gap-1 w-full sm:w-auto sm:shrink-0 pl-10 sm:pl-0">
             <OrderInvoiceActions order={order} size="sm" variant="flat" />
             {status === "placed" && (
-              <Button size="sm" color="primary" onPress={() => onAssign(order)}>
+              <Button size="sm" color="primary" className="w-full sm:w-auto" onPress={() => onAssign(order)}>
                 Assign
               </Button>
             )}
             {status === "assigned" && (
-              <Button size="sm" variant="flat" onPress={() => onAdvance(order, "picked_up")}>
+              <Button size="sm" variant="flat" className="w-full sm:w-auto" onPress={() => onAdvance(order, "picked_up")}>
                 Picked up
               </Button>
             )}
             {status === "picked_up" && (
-              <Button size="sm" variant="flat" onPress={() => onAdvance(order, "out_for_delivery")}>
+              <Button size="sm" variant="flat" className="w-full sm:w-auto" onPress={() => onAdvance(order, "out_for_delivery")}>
                 Out for delivery
               </Button>
             )}
@@ -140,17 +201,18 @@ function OrderRow({
                   size="sm"
                   variant="flat"
                   color="warning"
+                  className="w-full sm:w-auto"
                   isLoading={sendingOtpId === order.id}
                   onPress={() => onSendOtp(order)}
                 >
                   Send OTP
                 </Button>
-                <Button size="sm" color="success" onPress={() => onDeliver(order)}>
+                <Button size="sm" color="success" className="w-full sm:w-auto" onPress={() => onDeliver(order)}>
                   Deliver
                 </Button>
               </>
             )}
-            <Button size="sm" variant="light" onPress={() => navigate(`/OneDay/Orders/${order.id}`)}>
+            <Button size="sm" variant="light" className="w-full sm:w-auto col-span-2 sm:col-span-1" onPress={() => navigate(`/OneDay/Orders/${order.id}`)}>
               Track
             </Button>
           </div>
@@ -195,6 +257,19 @@ function OrderRow({
                 </span>
               )}
             </div>
+            {hasRefund && (
+              <div className="md:col-span-2 rounded-lg border border-amber-100 bg-amber-50/60 p-3 text-sm">
+                <p className="text-xs font-semibold uppercase text-amber-800 mb-1 m-0">
+                  Return / refund
+                </p>
+                <p className="text-amber-900 m-0 capitalize">
+                  Status: <span className="font-semibold">{refundStatus.replace(/_/g, " ")}</span>
+                </p>
+                {order.refundNote && (
+                  <p className="text-amber-800 mt-1 mb-0">Note: {order.refundNote}</p>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -206,6 +281,9 @@ const OrdersList = () => {
   const storeId = getCookie("storeId");
   const [statusFilter, setStatusFilter] = React.useState("");
   const [periodFilter, setPeriodFilter] = React.useState("month");
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const [startDate, setStartDate] = React.useState("");
+  const [endDate, setEndDate] = React.useState("");
   const { data, refetch, isLoading } = useGetOneDayOrdersQuery(
     { storeId, status: statusFilter || undefined, period: periodFilter },
     { skip: !storeId, pollingInterval: 15000 }
@@ -225,6 +303,57 @@ const OrdersList = () => {
   const [otpMessage, setOtpMessage] = React.useState("");
 
   const orders = data?.data || [];
+  const filteredOrders = React.useMemo(() => {
+    let list = orders;
+    const query = searchQuery.trim().toLowerCase();
+
+    if (query) {
+      list = list.filter((order: any) => {
+        const haystack = [
+          order.id,
+          order.custId,
+          order.product?.name,
+          order.parsedAddress?.fullname,
+          order.parsedAddress?.phone,
+          order.oneDayStatus,
+          order.refundStatus,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(query);
+      });
+    }
+
+    if (startDate) {
+      const start = new Date(startDate);
+      start.setHours(0, 0, 0, 0);
+      list = list.filter((order: any) => {
+        const created = new Date(order.createdAt);
+        return !Number.isNaN(created.getTime()) && created >= start;
+      });
+    }
+
+    if (endDate) {
+      const end = new Date(endDate);
+      end.setHours(23, 59, 59, 999);
+      list = list.filter((order: any) => {
+        const created = new Date(order.createdAt);
+        return !Number.isNaN(created.getTime()) && created <= end;
+      });
+    }
+
+    return list;
+  }, [orders, searchQuery, startDate, endDate]);
+
+  const hasActiveFilters = Boolean(searchQuery || startDate || endDate || statusFilter);
+
+  const clearFilters = () => {
+    setSearchQuery("");
+    setStartDate("");
+    setEndDate("");
+    setStatusFilter("");
+  };
   const onDutyEmployees = (empData?.data || []).filter(
     (e: any) => e.isOnDuty && e.status === "active"
   );
@@ -253,7 +382,6 @@ const OrdersList = () => {
     try {
       const res = await sendOtp(order.id).unwrap();
       setOtpMessage(res?.message || "OTP sent to customer app");
-      if (res?.devOtp) setOtpMessage(`OTP sent (dev: ${res.devOtp})`);
       refetch();
     } catch (e: any) {
       setOtpMessage(e?.data?.message || "Failed to send OTP");
@@ -286,39 +414,84 @@ const OrdersList = () => {
   };
 
   return (
-    <div className="p-4 sm:p-6 max-w-5xl mx-auto min-h-screen bg-gradient-to-b from-slate-50 to-white">
-      <div className="flex justify-between items-center mb-6 flex-wrap gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 m-0">One-Day Orders</h1>
-          <p className="text-sm text-slate-500 mt-1 m-0">
-            Expand an order for address & price. Send OTP to customer app before delivery.
+    <div className="p-3 sm:p-6 max-w-5xl mx-auto min-h-screen bg-gradient-to-b from-slate-50 to-white">
+      <div className="mb-4 sm:mb-6">
+        <h1 className="text-xl sm:text-2xl font-bold text-slate-900 m-0">One-Day Orders</h1>
+        <p className="text-sm text-slate-500 mt-1 m-0">
+          Expand an order for address & price. Send OTP to customer app before delivery.
+        </p>
+      </div>
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm mb-4 sm:mb-6">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <p className="text-sm font-semibold text-slate-800 m-0">Search & filters</p>
+          {hasActiveFilters && (
+            <Button size="sm" variant="light" className="h-8 min-w-0 px-2" onPress={clearFilters}>
+              Clear
+            </Button>
+          )}
+        </div>
+
+        <Input
+          aria-label="Search orders"
+          placeholder="Search orders..."
+          value={searchQuery}
+          onValueChange={setSearchQuery}
+          isClearable
+          onClear={() => setSearchQuery("")}
+          startContent={<SearchIcon className="text-slate-400 shrink-0" />}
+          classNames={FULL_WIDTH_INPUT}
+          size="sm"
+          labelPlacement="outside"
+          label="Search"
+        />
+
+        <div className="mt-4 flex flex-col gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
+              label="Period"
+              labelPlacement="outside"
+              size="sm"
+              classNames={FULL_WIDTH_SELECT}
+              selectedKeys={[periodFilter]}
+              onSelectionChange={(k) => setPeriodFilter(String([...k][0] || "month"))}
+            >
+              {ONE_DAY_PERIOD_OPTIONS.map((p) => (
+                <SelectItem key={p.key}>{p.label}</SelectItem>
+              ))}
+            </Select>
+
+            <Select
+              label="Status"
+              labelPlacement="outside"
+              size="sm"
+              classNames={FULL_WIDTH_SELECT}
+              selectedKeys={statusFilter ? [statusFilter] : ["all"]}
+              onSelectionChange={(k) => {
+                const value = String([...k][0] || "all");
+                setStatusFilter(value === "all" ? "" : value);
+              }}
+            >
+              <SelectItem key="all">All</SelectItem>
+              {["placed", "assigned", "picked_up", "out_for_delivery", "delivered", "failed", "cancelled"].map(
+                (s) => (
+                  <SelectItem key={s}>{s.replace(/_/g, " ")}</SelectItem>
+                )
+              )}
+            </Select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <DateFilterField label="Start date" value={startDate} onChange={setStartDate} />
+            <DateFilterField label="End date" value={endDate} onChange={setEndDate} />
+          </div>
+        </div>
+
+        {(hasActiveFilters || !isLoading) && (
+          <p className="text-xs text-slate-500 m-0 mt-3 pt-3 border-t border-slate-100">
+            Showing {filteredOrders.length} of {orders.length} orders
           </p>
-        </div>
-        <div className="flex flex-wrap gap-3 items-end">
-          <Select
-            label="Period"
-            className="max-w-xs"
-            selectedKeys={[periodFilter]}
-            onSelectionChange={(k) => setPeriodFilter(String([...k][0] || "month"))}
-          >
-            {ONE_DAY_PERIOD_OPTIONS.map((p) => (
-              <SelectItem key={p.key}>{p.label}</SelectItem>
-            ))}
-          </Select>
-          <Select
-            label="Filter status"
-            className="max-w-xs"
-            selectedKeys={statusFilter ? [statusFilter] : []}
-            onSelectionChange={(k) => setStatusFilter(String([...k][0] || ""))}
-          >
-            <SelectItem key="">All</SelectItem>
-            {["placed", "assigned", "picked_up", "out_for_delivery", "delivered", "failed", "cancelled"].map(
-              (s) => (
-                <SelectItem key={s}>{s.replace(/_/g, " ")}</SelectItem>
-              )
-            )}
-          </Select>
-        </div>
+        )}
       </div>
 
       {otpMessage && (
@@ -331,12 +504,12 @@ const OrdersList = () => {
         <div className="flex justify-center py-16">
           <Spinner size="lg" />
         </div>
-      ) : orders.length === 0 ? (
+      ) : filteredOrders.length === 0 ? (
         <div className="text-center py-16 rounded-xl border border-dashed border-slate-200 text-slate-500">
-          No one-day orders
+          {orders.length === 0 ? "No one-day orders" : "No orders match your filters"}
         </div>
       ) : (
-        orders.map((o: any) => (
+        filteredOrders.map((o: any) => (
           <OrderRow
             key={o.id}
             order={o}

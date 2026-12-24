@@ -55,7 +55,6 @@ const OrderDeliver = () => {
   const [paymentPreview, setPaymentPreview] = React.useState<string | null>(null);
   const [pendingFile, setPendingFile] = React.useState<File | null>(null);
   const [otpSent, setOtpSent] = React.useState(false);
-  const [devOtp, setDevOtp] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [uploading, setUploading] = React.useState(false);
   const [sendingOtp, setSendingOtp] = React.useState(false);
@@ -175,7 +174,6 @@ const OrderDeliver = () => {
         return;
       }
       setOtpSent(true);
-      if (res.data?.devOtp) setDevOtp(res.data.devOtp);
       setStatusMsg(
         res.data?.message || "OTP sent to customer app. Ask customer to share the 6-digit code."
       );
@@ -331,9 +329,6 @@ const OrderDeliver = () => {
           </Button>
           {!paymentPhotoUrl && (
             <p className="text-xs text-warning m-0">Save payment photo first to enable OTP.</p>
-          )}
-          {devOtp && (
-            <p className="text-sm text-amber-700 m-0">Dev OTP: {devOtp}</p>
           )}
         </CardBody>
       </Card>

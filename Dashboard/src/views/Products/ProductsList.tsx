@@ -6,8 +6,12 @@ import {
   DropdownItem,
   DropdownMenu,
   DropdownTrigger,
-  Image,
   Input,
+  Modal,
+  ModalBody,
+  ModalContent,
+  ModalFooter,
+  ModalHeader,
 } from "@nextui-org/react";
 import React from "react";
 import { TableList } from "../../Components/Table/TableList";
@@ -16,12 +20,131 @@ import { useGetVendorsProductByIdQuery } from "../VendorProducts/Service.mjs";
 import { useGetStoresProductByIDQuery } from "../Store/Service.mjs";
 import { useNavigate } from "react-router-dom";
 import { ChevronDownIcon } from "../../Components/Icons";
+import { infoData } from "../../configData";
 
-function resolveProductRow(item: any) {
+function isBarcodePrintedFlag(value: unknown) {
+  return value === true || value === 1 || value === "1" || value === "true";
+}
+
+function resolveProductImageUrl(url?: unknown): string {
+  if (typeof url !== "string") return "";
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
+  const base = String(infoData.baseApi || "").replace(/\/$/, "");
+  return `${base}/${trimmed.replace(/^\//, "")}`;
+}
+
+function collectProductImageUrls(row: any): string[] {
+  const product = row?.product ?? row;
+  const seen = new Set<string>();
+  const urls: string[] = [];
+
+  const push = (raw: unknown) => {
+    const value =
+      typeof raw === "string"
+        ? raw
+        : (raw as any)?.imgUrl || (raw as any)?.url || (raw as any)?.photo;
+    const resolved = resolveProductImageUrl(value);
+    if (resolved && !seen.has(resolved)) {
+      seen.add(resolved);
+      urls.push(resolved);
+    }
+  };
+
+  push(product?.photo ?? row?.photo);
+
+  const galleries = [
+    product?.productphotos,
+    product?.productPhotos,
+    row?.productphotos,
+    product?.subImages,
+    row?.subImages,
+  ];
+  galleries.forEach((gallery) => {
+    if (Array.isArray(gallery)) {
+      gallery.forEach(push);
+      return;
+    }
+    if (typeof gallery === "string" && gallery.trim()) {
+      try {
+        const parsed = JSON.parse(gallery);
+        if (Array.isArray(parsed)) parsed.forEach(push);
+      } catch {
+        push(gallery);
+      }
+    }
+  });
+
+  return urls;
+}
+
+function stopTableCapture(e: React.SyntheticEvent) {
+  e.stopPropagation();
+}
+
+function ProductImageThumb({
+  urls,
+  name,
+  onView,
+}: {
+  urls: string[];
+  name?: string;
+  onView: () => void;
+}) {
+  if (!urls.length) {
+    return (
+      <div className="w-[52px] h-[52px] rounded-lg bg-default-100 border border-dashed border-default-300 flex items-center justify-center text-[10px] leading-tight text-default-400 text-center px-1">
+        No image
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="relative group w-[52px] h-[52px] rounded-lg overflow-hidden border border-default-200 hover:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+      title="View product image"
+      onClick={(e) => {
+        stopTableCapture(e);
+        onView();
+      }}
+      onPointerDown={stopTableCapture}
+      onMouseDown={stopTableCapture}
+    >
+      <img
+        src={urls[0]}
+        alt={name || "Product"}
+        className="w-full h-full object-cover"
+      />
+      <span className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-colors flex items-center justify-center">
+        <span className="opacity-0 group-hover:opacity-100 text-[10px] font-medium text-white">
+          View
+        </span>
+      </span>
+      {urls.length > 1 ? (
+        <span className="absolute bottom-0.5 right-0.5 bg-black/70 text-white text-[9px] px-1 rounded">
+          {urls.length}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+function resolveProductRow(
+  item: any,
+  barcodeOverrides: Record<number, boolean> = {}
+) {
   const product = item?.product ?? item;
-  const productId = product?.id ?? item?.productId ?? item?.id;
+  const productId = Number(product?.id ?? item?.productId ?? item?.id ?? 0);
   const stock = Number(item?.unitSize ?? product?.unitSize ?? 0);
   const createdAt = product?.createdAt ?? item?.createdAt ?? null;
+  const barcodePrinted =
+    productId && Object.prototype.hasOwnProperty.call(barcodeOverrides, productId)
+      ? barcodeOverrides[productId]
+      : isBarcodePrintedFlag(product?.barcodePrinted ?? item?.barcodePrinted);
+  const barcodePrintedAt =
+    product?.barcodePrintedAt ?? item?.barcodePrintedAt ?? null;
   return {
     ...item,
     product,
@@ -29,6 +152,8 @@ function resolveProductRow(item: any) {
     productSku: product?.productSku ?? item?.productSku ?? "",
     unitSize: Number.isFinite(stock) ? stock : 0,
     createdAt,
+    barcodePrinted,
+    barcodePrintedAt,
   };
 }
 
@@ -74,8 +199,8 @@ function ProductSkuEditor({
         id: productId,
         productSku: trimmed,
       }).unwrap();
-      if (!result?.success) {
-        alert(result?.message || result?.msg || "Could not save product code");
+      if (!isApiMutationSuccess(result)) {
+        alert(mutationErrorMessage(result, "Could not save product code"));
         return;
       }
       setEditing(false);
@@ -155,6 +280,38 @@ const PRODUCT_CODE_FILTER_OPTIONS = [
   { name: "Missing product code", id: "missing_code" },
 ];
 
+const BARCODE_PRINTED_FILTER_OPTIONS = [
+  { name: "All barcodes", id: "all" },
+  { name: "Printed", id: "printed" },
+  { name: "Not printed", id: "not_printed" },
+];
+
+function isApiMutationSuccess(result: any) {
+  let payload = result;
+  if (typeof payload === "string") {
+    try {
+      payload = JSON.parse(payload);
+    } catch {
+      return true;
+    }
+  }
+  const flag = payload?.success ?? payload?.data?.success;
+  if (flag === false || flag === 0 || flag === "0" || flag === "false") {
+    return false;
+  }
+  return true;
+}
+
+function mutationErrorMessage(result: any, fallback: string) {
+  return (
+    result?.message ||
+    result?.msg ||
+    result?.data?.message ||
+    result?.data?.msg ||
+    fallback
+  );
+}
+
 function resolveDisplayProductCode(row: { productSku?: string; productId?: number | string }) {
   const sku = String(row.productSku ?? "").trim();
   if (sku) return sku;
@@ -177,6 +334,18 @@ const ProductsList = () => {
   const [productCodeTypeFilter, setProductCodeTypeFilter] = React.useState<any>(
     new Set(["all"])
   );
+  const [barcodePrintedFilter, setBarcodePrintedFilter] = React.useState<any>(
+    new Set(["all"])
+  );
+  const [updateProduct] = useUpdateProductMutation();
+  const [barcodeStatusById, setBarcodeStatusById] = React.useState<
+    Record<number, boolean>
+  >({});
+  const [imageViewer, setImageViewer] = React.useState<{
+    name: string;
+    urls: string[];
+    index: number;
+  } | null>(null);
 
   const {
     data: vendorProducts,
@@ -201,41 +370,47 @@ const ProductsList = () => {
   }, [refetch, vendorRefetch, storeProductsRefetch]);
 
   const defaultCloumns = [
-    "id",
+    "productId",
     "name",
     "actions",
     "total",
     "sortDesc",
     "photo",
     "productSku",
+    "barcodePrinted",
     "status",
     "createdType",
   ];
   const byuserProduct = [
+    "productId",
     "total",
     "unitSize",
     "product",
     "photo",
     "productSku",
+    "barcodePrinted",
     "actions",
     "status",
   ];
   const byuserCloumn = [
+    { name: "Product ID", id: "productId", sortable: true },
     { name: "Price", id: "total", sortable: true },
     { name: "Unit Size", id: "unitSize", sortable: true },
     { name: "Products", id: "product", sortable: true },
     { name: "Image", id: "photo", sortable: false },
     { name: "Product Code", id: "productSku", sortable: true },
+    { name: "Barcode", id: "barcodePrinted", sortable: true },
     { name: "Status", id: "status", sortable: false },
     { name: "Action", id: "actions", sortable: false },
   ];
   const columns = [
-    { name: "S.No", id: "id", sortable: true },
+    { name: "Product ID", id: "productId", sortable: true },
     { name: "name", id: "name", sortable: true },
     { name: "total", id: "total", sortable: true },
     { name: "sortDesc", id: "sortDesc", sortable: true },
-    { name: "image", id: "photo", sortable: true },
+    { name: "Image", id: "photo", sortable: false },
     { name: "Product Code", id: "productSku", sortable: true },
+    { name: "Barcode", id: "barcodePrinted", sortable: true },
     { name: "Status", id: "status" },
     { name: "Created", id: "createdType" },
     ...(currentRole !== "1" ? [{ name: "Actions", id: "actions" }] : []),
@@ -248,8 +423,8 @@ const ProductsList = () => {
   }, [currentRole, data, vendorProducts, storeProducts]);
 
   const normalizedItems = React.useMemo(
-    () => rawTableItems.map(resolveProductRow),
-    [rawTableItems]
+    () => rawTableItems.map((item: any) => resolveProductRow(item, barcodeStatusById)),
+    [rawTableItems, barcodeStatusById]
   );
 
   const tableItems = React.useMemo(() => {
@@ -285,16 +460,104 @@ const ProductsList = () => {
       });
     }
 
-    return items.sort(
-      (a, b) =>
-        new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-    );
-  }, [normalizedItems, stockFilter, productCodeFilter, productCodeTypeFilter]);
+    const barcodeFilters = Array.from(barcodePrintedFilter);
+    if (!barcodeFilters.includes("all") && barcodeFilters.length > 0) {
+      items = items.filter((row) => {
+        if (barcodeFilters.includes("printed") && row.barcodePrinted) return true;
+        if (barcodeFilters.includes("not_printed") && !row.barcodePrinted) return true;
+        return false;
+      });
+    }
+
+    return [...items].sort((a, b) => Number(b.productId || 0) - Number(a.productId || 0));
+  }, [normalizedItems, stockFilter, productCodeFilter, productCodeTypeFilter, barcodePrintedFilter]);
+
+  const setBarcodePrintedStatus = React.useCallback(
+    async (productId: number, printed: boolean) => {
+      const markSuccess = () => {
+        setBarcodeStatusById((prev) => ({ ...prev, [productId]: printed }));
+      };
+      const isSuccessfulResponse = (payload: any) => {
+        if (!payload) return false;
+        if (payload.status === 200 || payload.originalStatus === 200) return true;
+        if (payload.status === "PARSING_ERROR") return true;
+        return isApiMutationSuccess(payload.data ?? payload);
+      };
+
+      try {
+        const result = await updateProduct({
+          id: productId,
+          barcodePrinted: printed ? 1 : 0,
+        });
+        if ("error" in result && result.error) {
+          if (!isSuccessfulResponse(result.error)) {
+            alert(
+              mutationErrorMessage(
+                result.error,
+                "Could not update barcode status"
+              )
+            );
+            return;
+          }
+        }
+        markSuccess();
+        refreshLists();
+      } catch (err: any) {
+        if (!isSuccessfulResponse(err)) {
+          alert(
+            err?.data?.message ||
+              err?.data?.msg ||
+              "Could not update barcode status"
+          );
+          return;
+        }
+        markSuccess();
+        refreshLists();
+      }
+    },
+    [updateProduct, refreshLists]
+  );
+
+  const openImageViewer = React.useCallback((row: any) => {
+    const urls = collectProductImageUrls(row);
+    if (!urls.length) {
+      alert("No product image available");
+      return;
+    }
+    setImageViewer({
+      name: row.product?.name ?? row.name ?? "Product image",
+      urls,
+      index: 0,
+    });
+  }, []);
+
+  React.useEffect(() => {
+    if (!imageViewer) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "ArrowLeft") {
+        setImageViewer((prev) =>
+          prev && prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev
+        );
+      }
+      if (event.key === "ArrowRight") {
+        setImageViewer((prev) =>
+          prev && prev.index < prev.urls.length - 1
+            ? { ...prev, index: prev.index + 1 }
+            : prev
+        );
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [imageViewer]);
 
   const renderCell = React.useCallback(
     (data: any, columnKey: string) => {
-      const row = resolveProductRow(data);
+      const row = resolveProductRow(data, barcodeStatusById);
       switch (columnKey) {
+        case "productId":
+        case "id":
+          return <span className="font-medium tabular-nums">{row.productId || "—"}</span>;
         case "product":
           return <p>{row.product?.name ?? row.name}</p>;
         case "productSku":
@@ -316,6 +579,27 @@ const ProductsList = () => {
               {row.unitSize}
             </Chip>
           );
+        case "barcodePrinted": {
+          const printedAt = row.barcodePrintedAt
+            ? new Date(row.barcodePrintedAt).toLocaleString()
+            : "";
+          return (
+            <Chip
+              size="sm"
+              variant="flat"
+              color={row.barcodePrinted ? "success" : "warning"}
+              title={
+                row.barcodePrinted
+                  ? printedAt
+                    ? `Printed ${printedAt}`
+                    : "Barcode printed"
+                  : "Barcode not printed"
+              }
+            >
+              {row.barcodePrinted ? "Printed" : "Not printed"}
+            </Chip>
+          );
+        }
         case "actions":
           return (
             <div className="relative flex justify-end items-center gap-2">
@@ -325,16 +609,32 @@ const ProductsList = () => {
                     Action
                   </Button>
                 </DropdownTrigger>
-                <DropdownMenu>
+                <DropdownMenu aria-label="Product actions">
                   <DropdownItem
+                    key="view-image"
+                    onClick={() => openImageViewer(row)}
+                  >
+                    View image
+                  </DropdownItem>
+                  <DropdownItem
+                    key="view"
                     onClick={() => navigate(`/AddProducts/${row.productId}`)}
                   >
                     View
                   </DropdownItem>
                   <DropdownItem
+                    key="edit"
                     onClick={() => navigate(`/AddProducts/${row.productId}`)}
                   >
                     Edit
+                  </DropdownItem>
+                  <DropdownItem
+                    key="barcode"
+                    onClick={() =>
+                      setBarcodePrintedStatus(Number(row.productId), !row.barcodePrinted)
+                    }
+                  >
+                    {row.barcodePrinted ? "Mark as not printed" : "Mark as printed"}
                   </DropdownItem>
                 </DropdownMenu>
               </Dropdown>
@@ -342,8 +642,17 @@ const ProductsList = () => {
           );
         case "photo":
           return (
-            <div className="relative flex justify-center items-center gap-2">
-              <Image src={row.product?.photo ?? row.photo} width={50} height={50} />
+            <div
+              className="relative flex justify-center items-center gap-2"
+              onClick={stopTableCapture}
+              onPointerDown={stopTableCapture}
+              onMouseDown={stopTableCapture}
+            >
+              <ProductImageThumb
+                urls={collectProductImageUrls(row)}
+                name={row.product?.name ?? row.name}
+                onView={() => openImageViewer(row)}
+              />
             </div>
           );
         case "status":
@@ -361,7 +670,7 @@ const ProductsList = () => {
           return row.product?.[columnKey] ?? row[columnKey];
       }
     },
-    [navigate, refreshLists]
+    [navigate, refreshLists, barcodeStatusById, setBarcodePrintedStatus, openImageViewer]
   );
 
   const stockFilterLabel = React.useMemo(() => {
@@ -384,15 +693,29 @@ const ProductsList = () => {
     return `${selected.length} code filters`;
   }, [productCodeTypeFilter]);
 
+  const barcodePrintedFilterLabel = React.useMemo(() => {
+    const selected = Array.from(barcodePrintedFilter);
+    if (selected.includes("all") || selected.length === 0) return "Barcode";
+    if (selected.length === 1) {
+      return (
+        BARCODE_PRINTED_FILTER_OPTIONS.find((o) => o.id === selected[0])?.name ??
+        "Barcode"
+      );
+    }
+    return `${selected.length} barcode filters`;
+  }, [barcodePrintedFilter]);
+
   const hasActiveFilters =
     productCodeFilter.trim().length > 0 ||
     !Array.from(productCodeTypeFilter).includes("all") ||
-    !Array.from(stockFilter).includes("all");
+    !Array.from(stockFilter).includes("all") ||
+    !Array.from(barcodePrintedFilter).includes("all");
 
   const clearFilters = () => {
     setProductCodeFilter("");
     setProductCodeTypeFilter(new Set(["all"]));
     setStockFilter(new Set(["all"]));
+    setBarcodePrintedFilter(new Set(["all"]));
   };
 
   return (
@@ -402,7 +725,11 @@ const ProductsList = () => {
           <p className="text-xs text-default-500 mb-0.5">Store / Products</p>
           <h2 className="text-2xl font-bold text-foreground">Products</h2>
           <p className="text-sm text-default-500 mt-0.5">
-            Manage catalog, codes, and stock availability
+            Manage catalog, codes, stock, and barcode print status
+          </p>
+          <p className="text-sm font-medium text-foreground mt-1">
+            Total products: {normalizedItems.length}
+            {hasActiveFilters ? ` · Showing ${tableItems.length}` : ""}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -488,6 +815,29 @@ const ProductsList = () => {
               ))}
             </DropdownMenu>
           </Dropdown>
+          <Dropdown>
+            <DropdownTrigger>
+              <Button
+                size="md"
+                variant="flat"
+                endContent={<ChevronDownIcon className="text-small" />}
+              >
+                {barcodePrintedFilterLabel}
+              </Button>
+            </DropdownTrigger>
+            <DropdownMenu
+              disallowEmptySelection
+              aria-label="Barcode printed filter"
+              closeOnSelect={false}
+              selectedKeys={barcodePrintedFilter}
+              selectionMode="multiple"
+              onSelectionChange={setBarcodePrintedFilter}
+            >
+              {BARCODE_PRINTED_FILTER_OPTIONS.map((option) => (
+                <DropdownItem key={option.id}>{option.name}</DropdownItem>
+              ))}
+            </DropdownMenu>
+          </Dropdown>
         </div>
       </div>
 
@@ -503,7 +853,7 @@ const ProductsList = () => {
           selectionMode="multiple"
           selectedKeys={selectedKeys}
           onSelectionChange={setSelectedKeys}
-          defaultSortDescriptor={{ column: "createdAt", direction: "descending" }}
+          defaultSortDescriptor={{ column: "productId", direction: "descending" }}
         />
         </div>
         ) : (
@@ -522,6 +872,113 @@ const ProductsList = () => {
           </Button>
         </div>
       )}
+
+      <Modal
+        isOpen={Boolean(imageViewer)}
+        onOpenChange={(open) => {
+          if (!open) setImageViewer(null);
+        }}
+        size="3xl"
+        placement="center"
+        scrollBehavior="inside"
+      >
+        <ModalContent>
+          {(onClose) => {
+            const currentUrl = imageViewer?.urls[imageViewer.index] ?? "";
+            const hasGallery = (imageViewer?.urls.length ?? 0) > 1;
+            return (
+              <>
+                <ModalHeader className="flex flex-col gap-0">
+                  <span>{imageViewer?.name || "Product image"}</span>
+                  {hasGallery ? (
+                    <span className="text-sm font-normal text-default-500">
+                      {imageViewer!.index + 1} of {imageViewer!.urls.length}
+                    </span>
+                  ) : null}
+                </ModalHeader>
+                <ModalBody>
+                  {currentUrl ? (
+                    <div className="flex flex-col items-center gap-3">
+                      <img
+                        src={currentUrl}
+                        alt={imageViewer?.name || "Product"}
+                        className="max-h-[65vh] w-auto max-w-full object-contain rounded-lg bg-default-50"
+                      />
+                      {hasGallery ? (
+                        <div className="flex flex-wrap justify-center gap-2">
+                          {imageViewer!.urls.map((url, index) => (
+                            <button
+                              key={`${url}-${index}`}
+                              type="button"
+                              className={`rounded-md overflow-hidden border-2 ${
+                                index === imageViewer!.index
+                                  ? "border-primary"
+                                  : "border-transparent hover:border-default-300"
+                              }`}
+                              onClick={() =>
+                                setImageViewer((prev) =>
+                                  prev ? { ...prev, index } : prev
+                                )
+                              }
+                            >
+                              <img
+                                src={url}
+                                alt={`Image ${index + 1}`}
+                                className="w-14 h-14 object-cover"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <p className="text-default-500 text-center py-8">
+                      No product image available
+                    </p>
+                  )}
+                </ModalBody>
+                <ModalFooter>
+                  {hasGallery ? (
+                    <>
+                      <Button
+                        variant="flat"
+                        isDisabled={imageViewer!.index <= 0}
+                        onPress={() =>
+                          setImageViewer((prev) =>
+                            prev && prev.index > 0
+                              ? { ...prev, index: prev.index - 1 }
+                              : prev
+                          )
+                        }
+                      >
+                        Previous
+                      </Button>
+                      <Button
+                        variant="flat"
+                        isDisabled={
+                          imageViewer!.index >= imageViewer!.urls.length - 1
+                        }
+                        onPress={() =>
+                          setImageViewer((prev) =>
+                            prev && prev.index < prev.urls.length - 1
+                              ? { ...prev, index: prev.index + 1 }
+                              : prev
+                          )
+                        }
+                      >
+                        Next
+                      </Button>
+                    </>
+                  ) : null}
+                  <Button color="primary" onPress={onClose}>
+                    Close
+                  </Button>
+                </ModalFooter>
+              </>
+            );
+          }}
+        </ModalContent>
+      </Modal>
     </div>
   );
 };

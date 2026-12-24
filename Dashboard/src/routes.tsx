@@ -55,6 +55,8 @@ const YourOrders = React.lazy(() => import("../src/views/Orders/index"));
 const AddBill = React.lazy(() => import("../src/views/Billing/AddBill"));
 const BillsList = React.lazy(() => import("../src/views/Billing/BillsList"));
 const ViewBill = React.lazy(() => import("../src/views/Billing/ViewBill"));
+const BillingOverview = React.lazy(() => import("../src/views/Billing/BillingOverview"));
+const ExpenseSheet = React.lazy(() => import("../src/views/Billing/ExpenseSheet"));
 const InboundInventory = React.lazy(() => import("../src/views/Inventory/Inbound"));
 const PurchaseList = React.lazy(() => import("../src/views/Inventory/PurchaseList"));
 const AddClient = React.lazy(() => import("../src/views/Inventory/Clients/AddClient"));
@@ -124,6 +126,8 @@ const routes = [
   { path: "/YourOrders", name: "YourOrders", element: YourOrders },
   { path: "/Billing/Add", name: "AddBill", element: AddBill },
   { path: "/Billing/List", name: "BillsList", element: BillsList },
+  { path: "/Billing/Overview", name: "BillingOverview", element: BillingOverview },
+  { path: "/Billing/Expenses", name: "ExpenseSheet", element: ExpenseSheet },
   { path: "/Billing/View/:id", name: "ViewBill", element: ViewBill },
   { path: "/Inventory/Inbound", name: "Inbound Inventory", element: InboundInventory },
   { path: "/Inventory/PurchaseList", name: "Purchase List", element: PurchaseList },

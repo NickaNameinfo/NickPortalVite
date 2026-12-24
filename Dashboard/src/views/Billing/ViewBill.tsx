@@ -25,7 +25,7 @@ import React from "react";
 import { useGetBillByIdQuery, useUpdateBillMutation } from "./Service.mjs";
 import { infoData } from "../../configData";
 import { getCookie } from "../../JsFiles/CommonFunction.mjs";
-import { useGetStoresByIDQuery } from "../Store/Service.mjs";
+import { useGetStoresByIDQuery, useGetStoresProductByIDQuery } from "../Store/Service.mjs";
 import { useGetInvoiceFormatByIdQuery } from "../InvoiceFormats/Service.mjs";
 import { useGetClientsQuery } from "../Inventory/Service.mjs";
 import { Select, SelectItem } from "@nextui-org/react";
@@ -37,6 +37,11 @@ import {
   replaceInvoiceProductTable,
   resolveProductLinePricing,
   sumProductLinePricing,
+  getBillProductsWithDiscounts,
+  formatBillProductSize,
+  formatBillProductDisplayName,
+  formatBillProductCode,
+  attachBillProductCodes,
   patchInvoiceTotalsTable,
 } from "../../utils/billingProductHelpers";
 
@@ -55,6 +60,109 @@ const sampleBillData = {
   products: '[{"quantity":2,"price":1500,"total":3000},{"quantity":1,"price":2000,"total":2000}]',
 };
 
+function stripHtmlDocumentShell(html: string) {
+  return String(html || "")
+    .replace(/<!DOCTYPE[\s\S]*?>/gi, "")
+    .replace(/<\/?(html|head|body)[^>]*>/gi, "");
+}
+
+const INVOICE_PRINT_CSS = `
+  @page { size: A4; margin: 10mm; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #fff;
+    color: #000;
+    font-family: Arial, sans-serif;
+    font-size: 11px;
+    width: auto;
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+  }
+  .invoice-template,
+  .invoice-box {
+    width: 100% !important;
+    max-width: 190mm !important;
+    margin: 0 auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    box-sizing: border-box !important;
+  }
+  .invoice-box {
+    border: 1px solid #000;
+    padding: 8px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: auto;
+  }
+  th, td {
+    border: 1px solid #000;
+    padding: 4px;
+    vertical-align: top;
+    word-wrap: break-word;
+  }
+  .product-table {
+    page-break-inside: auto;
+    break-inside: auto;
+  }
+  .product-table thead {
+    display: table-header-group;
+  }
+  .product-table tfoot {
+    display: table-footer-group;
+  }
+  .product-table tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  .product-table th,
+  .product-table td {
+    font-size: 10px;
+    line-height: 1.25;
+    padding: 3px 4px;
+  }
+  .address-table td {
+    height: auto !important;
+    min-height: 0 !important;
+    font-size: 9px;
+  }
+  .footer-grid,
+  .terms-section,
+  .total-box,
+  .gst-slab-box,
+  .bank-box {
+    page-break-inside: avoid;
+    break-inside: avoid;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+  .terms-section {
+    position: static !important;
+    padding: 8px;
+    border: 1px solid #000;
+    border-top: none;
+  }
+  .signatory-space {
+    float: none !important;
+    display: block !important;
+    width: 200px !important;
+    margin: 12px 0 0 auto !important;
+    text-align: center;
+  }
+  .computer-gen {
+    text-align: center;
+    margin-top: 8px;
+  }
+  img {
+    max-height: 60px;
+    width: auto;
+  }
+`;
+
 const ViewBill = () => {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -70,6 +178,20 @@ const ViewBill = () => {
   );
 
   const store = storeData?.data || null;
+
+  const { data: storeProducts } = useGetStoresProductByIDQuery(Number(storeId), {
+    skip: !storeId,
+    refetchOnMountOrArgChange: true,
+  });
+  const productCodeCatalog = React.useMemo(
+    () =>
+      (storeProducts?.data || []).map((item: any) => ({
+        id: item?.product?.id ?? item?.productId ?? item?.id,
+        productSku: item?.product?.productSku ?? item?.productSku,
+        name: item?.product?.name ?? item?.name,
+      })),
+    [storeProducts]
+  );
 
   // Get invoice format ID from bill data (check multiple possible field names)
   const invoiceFormatId = React.useMemo(() => {
@@ -131,6 +253,20 @@ const ViewBill = () => {
   }, [data]);
 
   const billData = processBillData;
+
+  const invoiceProducts = React.useMemo(() => {
+    return attachBillProductCodes(
+      getBillProductsWithDiscounts(
+        billData,
+        Number(billData?.taxPercent) || 0
+      ),
+      productCodeCatalog
+    );
+  }, [billData, productCodeCatalog]);
+  const invoiceLineTotals = React.useMemo(
+    () => sumProductLinePricing(invoiceProducts),
+    [invoiceProducts]
+  );
 
   // Editable invoice data state
   const [isEditMode, setIsEditMode] = React.useState(false);
@@ -484,10 +620,6 @@ const ViewBill = () => {
   // Use editedData if it exists (even after saving), otherwise use original
   const currentData = editedData || getOriginalData();
 
-  const handlePrint = () => {
-    window.print();
-  };
-
   const handleEdit = () => {
     setIsEditMode(true);
   };
@@ -586,6 +718,8 @@ const ViewBill = () => {
               size: p.size || "",
               weight: p.weight || "",
               name: p.name || p.productName || "",
+              productId: p.productId || "",
+              productSku: formatBillProductCode(p, 0, productCodeCatalog),
               photo: p.photo || "",
               hsnSac: p.hsnSac || p.hsn || p.sac || "",
               uom: p.uom || p.unit || "NOS",
@@ -1184,6 +1318,19 @@ const ViewBill = () => {
     // Use currentData (edited or original) for replacements
     // But prioritize API response data (billData) when available for saved fields
     const data = currentData;
+    const fallbackGstRate = Number(billData.taxPercent || 0);
+    const sourceProducts = data.products || billData.products || [];
+    const invoiceProductsForPrint = attachBillProductCodes(
+      getBillProductsWithDiscounts(
+        {
+          products: sourceProducts,
+          discount: data.discount ?? billData.discount,
+        },
+        fallbackGstRate
+      ),
+      productCodeCatalog
+    );
+    const lineTotals = sumProductLinePricing(invoiceProductsForPrint, fallbackGstRate);
     
     // Parse termsConditions from API response if it's a JSON string
     let parsedTermsConditions = null;
@@ -1202,14 +1349,17 @@ const ViewBill = () => {
     // Calculate GST breakdown by rate (0%, 5%, 12%, 18%, 28%)
     // Always calculate from products to ensure accuracy, unless manual breakdown has valid totals
     const calculateGSTBreakdown = () => {
-      const products = data.products || billData.products || [];
+      const products = invoiceProductsForPrint;
+      const discountedSales =
+        lineTotals.totalActualPrice - lineTotals.totalDiscountAmount;
       
       // Check if manual GST breakdown exists and has valid totals (non-zero)
       const hasValidManualBreakdown = data.gst_breakdown && 
         data.gst_breakdown.length > 0 && 
         data.gst_breakdown.some((entry: any) => (entry.sales || 0) > 0 || (entry.total || 0) > 0);
       
-      // If manual GST breakdown exists with valid data, use it
+      // If manual GST breakdown exists with valid data, use it unless it
+      // still shows the pre-discount taxable amount.
       if (hasValidManualBreakdown) {
         const breakdownByRate: Record<number, { sales: number; cgst: number; sgst: number; total: number }> = {};
         let totalTaxableAmount = 0;
@@ -1229,17 +1379,23 @@ const ViewBill = () => {
           totalSGST += entry.sgst || 0;
         });
 
-        const totalTax = totalCGST + totalSGST;
-        const totalAmount = totalTaxableAmount + totalTax;
+        const staleManualTotals =
+          lineTotals.totalDiscountAmount > 0.01 &&
+          totalTaxableAmount > discountedSales + 0.5;
 
-        return {
-          breakdownByRate,
-          taxableAmount: totalTaxableAmount,
-          cgst: totalCGST,
-          sgst: totalSGST,
-          totalTax,
-          totalAmount,
-        };
+        if (!staleManualTotals) {
+          const totalTax = totalCGST + totalSGST;
+          const totalAmount = totalTaxableAmount + totalTax;
+
+          return {
+            breakdownByRate,
+            taxableAmount: totalTaxableAmount,
+            cgst: totalCGST,
+            sgst: totalSGST,
+            totalTax,
+            totalAmount,
+          };
+        }
       }
 
       // Always calculate from products to ensure accuracy
@@ -1293,10 +1449,6 @@ const ViewBill = () => {
     const gstBreakdown = calculateGSTBreakdown();
     const totalAmount = gstBreakdown.totalAmount || data.final_amount || billData.total || 0;
     const amountInWords = formatAmountInWords(totalAmount);
-    const lineTotals = sumProductLinePricing(
-      data.products || billData.products || [],
-      Number(billData.taxPercent || 0)
-    );
 
     // Get current date components
     const invoiceDate = new Date(data.invoice_date || billData.createdAt || new Date());
@@ -1385,8 +1537,7 @@ const ViewBill = () => {
           /product-table/i.test(template) ||
           /<th[^>]*>\s*Rate\s*<\/th>/i.test(template) ||
           /<th[^>]*>\s*Actual\s*Price\s*<\/th>/i.test(template);
-        const products = billData?.products || [];
-        const fallbackGstRate = Number(billData.taxPercent || 0);
+        const products = invoiceProductsForPrint;
         const includeGstSplit = productTableIncludesGstSplit(template);
         const templateHasProductTable =
           /class=["'][^"']*product-table/i.test(template);
@@ -1410,13 +1561,13 @@ const ViewBill = () => {
         }
 
         const productRows = products.map((product: any, index: number) => {
-          const productName = product.productName || product.name || `Product ${index + 1}`;
-          const size = product.size ? product.size.toUpperCase() : "-";
+          const productCode = formatBillProductCode(product, index);
+          const size = formatBillProductSize(product);
           const line = resolveProductLinePricing(product, fallbackGstRate);
           return `
             <tr>
-              <td style="padding: 12px; text-align: left; font-size: 12px;">${productName}</td>
-              <td style="padding: 12px; text-align: center; font-size: 12px;">${size}</td>
+              <td style="padding: 12px; text-align: left; font-size: 12px;">${productCode}</td>
+              <td style="padding: 12px; text-align: center; font-size: 12px;">${size ? size.toUpperCase() : "-"}</td>
               <td style="padding: 12px; text-align: center; font-size: 12px;">${line.quantity}</td>
               <td style="padding: 12px; text-align: right; font-size: 12px;">${formatCurrency(line.actualPrice)}</td>
               <td style="padding: 12px; text-align: right; font-size: 12px;">${line.discountPercent.toFixed(2)}%</td>
@@ -1430,7 +1581,7 @@ const ViewBill = () => {
           <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
             <thead>
               <tr style="background-color: #2563eb; color: white;">
-                <th style="padding: 12px; text-align: left; font-size: 12px; font-weight: bold;">ITEM</th>
+                <th style="padding: 12px; text-align: left; font-size: 12px; font-weight: bold;">PRODUCT CODE</th>
                 <th style="padding: 12px; text-align: center; font-size: 12px; font-weight: bold;">SIZE</th>
                 <th style="padding: 12px; text-align: center; font-size: 12px; font-weight: bold;">QUANTITY</th>
                 <th style="padding: 12px; text-align: right; font-size: 12px; font-weight: bold;">ACTUAL PRICE</th>
@@ -1446,16 +1597,16 @@ const ViewBill = () => {
         `;
       })(),
       "{{gstProducts}}": buildGstProductTableHtml(
-        billData?.products || [],
-        Number(billData.taxPercent || 0),
+        invoiceProductsForPrint,
+        fallbackGstRate,
         productTableIncludesGstSplit(template)
       ),
-      "{{productRows}}": (billData?.products || [])
+      "{{productRows}}": invoiceProductsForPrint
         .map((product: any, index: number) =>
           buildGstProductRowHtml(
             product,
             index,
-            Number(billData.taxPercent || 0),
+            fallbackGstRate,
             productTableIncludesGstSplit(template)
           )
         )
@@ -1569,13 +1720,14 @@ const ViewBill = () => {
     // Process {{#products}}...{{/products}} loop
     const productsLoopRegex = /\{\{#products\}\}([\s\S]*?)\{\{\/products\}\}/g;
     body = body.replace(productsLoopRegex, (_match, loopContent) => {
-      const products = data.products || billData?.products || [];
+      const products = invoiceProductsForPrint;
       if (!products || products.length === 0) {
         return "";
       }
 
       const productRows = products.map((product: any, index: number) => {
-        const productName = product.productName || product.name || `Product ${index + 1}`;
+        const productName = formatBillProductDisplayName(product, index);
+        const sizeLabel = formatBillProductSize(product);
         const hsnSac = product.hsnSac || product.hsn || product.sac || "";
         const uom = product.uom || product.unit || "NOS";
         const line = resolveProductLinePricing(product, Number(billData.taxPercent || 0));
@@ -1583,6 +1735,7 @@ const ViewBill = () => {
         let row = loopContent;
         row = row.replace(/\{\{sno\}\}/gi, String(index + 1));
         row = row.replace(/\{\{product_name\}\}/gi, productName);
+        row = row.replace(/\{\{size\}\}/gi, sizeLabel ? sizeLabel.toUpperCase() : "-");
         row = row.replace(/\{\{hsn\}\}/gi, hsnSac);
         row = row.replace(/\{\{uom\}\}/gi, uom);
         row = row.replace(/\{\{qty\}\}/gi, String(line.quantity));
@@ -1606,36 +1759,24 @@ const ViewBill = () => {
     // Process {{#gst_summary}}...{{/gst_summary}} loop
     const gstSummaryLoopRegex = /\{\{#gst_summary\}\}([\s\S]*?)\{\{\/gst_summary\}\}/g;
     body = body.replace(gstSummaryLoopRegex, (_match, loopContent) => {
-      // Use manual gst_breakdown if available, otherwise use calculated breakdown
-      if (data.gst_breakdown && data.gst_breakdown.length > 0) {
-        const gstRows = data.gst_breakdown.map((entry: any) => {
-          let row = loopContent;
-          row = row.replace(/\{\{gst_label\}\}/gi, `GST ${entry.rate || 0}%`);
-          row = row.replace(/\{\{taxable\}\}/gi, formatCurrency(entry.sales || 0));
-          row = row.replace(/\{\{cgst\}\}/gi, formatCurrency(entry.cgst || 0));
-          row = row.replace(/\{\{sgst\}\}/gi, formatCurrency(entry.sgst || 0));
-          row = row.replace(/\{\{total\}\}/gi, formatCurrency(entry.total || 0));
-          return row;
-        }).join("");
-        return gstRows;
-      } else {
-        // Include all GST rates: 0%, 5%, 12%, 18%, 28%
-        const gstRates = [0, 5, 12, 18, 28];
-        const gstRows = gstRates.map(rate => {
-          const entry = gstBreakdown.breakdownByRate[rate];
-          // Show all rates, even if sales is 0
-          let row = loopContent;
-          row = row.replace(/\{\{gst_label\}\}/gi, `GST ${rate}%`);
-          row = row.replace(/\{\{taxable\}\}/gi, formatCurrency(entry.sales));
-          row = row.replace(/\{\{cgst\}\}/gi, formatCurrency(entry.cgst));
-          row = row.replace(/\{\{sgst\}\}/gi, formatCurrency(entry.sgst));
-          row = row.replace(/\{\{total\}\}/gi, formatCurrency(entry.total));
+      const gstRates = [0, 5, 12, 18, 28];
+      const gstRows = gstRates.map((rate) => {
+        const entry = gstBreakdown.breakdownByRate[rate] || {
+          sales: 0,
+          cgst: 0,
+          sgst: 0,
+          total: 0,
+        };
+        let row = loopContent;
+        row = row.replace(/\{\{gst_label\}\}/gi, `GST ${rate}%`);
+        row = row.replace(/\{\{taxable\}\}/gi, formatCurrency(entry.sales));
+        row = row.replace(/\{\{cgst\}\}/gi, formatCurrency(entry.cgst));
+        row = row.replace(/\{\{sgst\}\}/gi, formatCurrency(entry.sgst));
+        row = row.replace(/\{\{total\}\}/gi, formatCurrency(entry.total));
+        return row;
+      }).join("");
 
-          return row;
-        }).join("");
-
-        return gstRows;
-      }
+      return gstRows;
     });
 
     // Replace placeholders - handle case-insensitive matching and multiple passes
@@ -1668,8 +1809,7 @@ const ViewBill = () => {
       console.log('[ViewBill] Available replacements:', Object.keys(replacements));
     }
 
-    const productsForTable = data.products || billData?.products || [];
-    const fallbackGstRate = Number(billData.taxPercent || 0);
+    const productsForTable = invoiceProductsForPrint;
     header = replaceInvoiceProductTable(header, productsForTable, fallbackGstRate);
     body = replaceInvoiceProductTable(body, productsForTable, fallbackGstRate);
     footer = replaceInvoiceProductTable(footer, productsForTable, fallbackGstRate);
@@ -1710,7 +1850,13 @@ const ViewBill = () => {
     }
 
     const productTableFontStyle =
-      '<style id="product-table-font">.product-table th, .product-table td { font-size: 14px !important; } @media print { .product-table th, .product-table td { font-size: 30px !important; } }</style>';
+      `<style id="product-table-font">
+        .invoice-box, .invoice-template { height: auto !important; min-height: 0 !important; overflow: visible !important; }
+        .product-table th, .product-table td { font-size: 11px !important; }
+        .address-table td { height: auto !important; min-height: 0 !important; }
+        .terms-section, .footer-grid, .signatory-space { height: auto !important; min-height: 0 !important; }
+        .signatory-space { float: none !important; display: block !important; margin: 12px 0 0 auto !important; }
+      </style>`;
 
     // Combine header, body, and footer into complete HTML document
     let fullHtml = "";
@@ -1737,13 +1883,72 @@ const ViewBill = () => {
     }
 
     return { body, fullHtml };
-  }, [invoiceFormat, billData, store, currentData]);
+  }, [invoiceFormat, billData, store, currentData, productCodeCatalog]);
 
   const templateContent = renderInvoiceFromTemplate();
   const useTemplate = !!invoiceFormat && !!templateContent && (
     (templateContent.fullHtml && templateContent.fullHtml.length > 0) ||
     (templateContent.body && templateContent.body.length > 0)
   );
+
+  const handlePrint = () => {
+    const invoiceHtml = stripHtmlDocumentShell(
+      templateContent?.fullHtml || templateContent?.body || ""
+    );
+    if (!invoiceHtml.trim()) {
+      window.print();
+      return;
+    }
+
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) {
+      alert("Please allow popups to print the invoice");
+      return;
+    }
+
+    printWindow.document.open();
+    printWindow.document.write(`<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Invoice</title>
+    <style>${INVOICE_PRINT_CSS}</style>
+  </head>
+  <body>
+    ${invoiceHtml}
+  </body>
+</html>`);
+    printWindow.document.close();
+
+    let printed = false;
+    const triggerPrint = () => {
+      if (printed) return;
+      printed = true;
+      printWindow.focus();
+      printWindow.print();
+    };
+
+    const images = Array.from(printWindow.document.images || []);
+    if (!images.length) {
+      printWindow.onload = triggerPrint;
+      window.setTimeout(triggerPrint, 300);
+      return;
+    }
+
+    let remaining = images.length;
+    const markDone = () => {
+      remaining -= 1;
+      if (remaining <= 0) triggerPrint();
+    };
+    images.forEach((img) => {
+      if (img.complete) markDone();
+      else {
+        img.addEventListener("load", markDone);
+        img.addEventListener("error", markDone);
+      }
+    });
+    window.setTimeout(triggerPrint, 1500);
+  };
 
 
   return (
@@ -2194,7 +2399,8 @@ const ViewBill = () => {
                 <Table>
                   <TableHeader>
                     <TableColumn>S No</TableColumn>
-                    <TableColumn>Product Name</TableColumn>
+                    <TableColumn>Product Code</TableColumn>
+                    <TableColumn>Size</TableColumn>
                     <TableColumn>HSN/SAC</TableColumn>
                     <TableColumn>UOM</TableColumn>
                     <TableColumn>Qty</TableColumn>
@@ -2211,7 +2417,8 @@ const ViewBill = () => {
                       return (
                       <TableRow key={index}>
                         <TableCell>{index + 1}</TableCell>
-                        <TableCell>{product.productName || product.name || `Product ${index + 1}`}</TableCell>
+                        <TableCell>{formatBillProductCode(product, index, productCodeCatalog)}</TableCell>
+                        <TableCell>{formatBillProductSize(product).toUpperCase() || "-"}</TableCell>
                         <TableCell>{product.hsnSac || product.hsn || product.sac || ""}</TableCell>
                         <TableCell>{product.uom || product.unit || "NOS"}</TableCell>
                         <TableCell>{line.quantity}</TableCell>
@@ -2269,6 +2476,7 @@ const ViewBill = () => {
                   hsn: formData.get('hsnSac')?.toString() || product?.hsnSac || product?.hsn || product?.sac || "",
                   uom: formData.get('uom')?.toString() || product?.uom || product?.unit || "NOS",
                   unit: formData.get('uom')?.toString() || product?.uom || product?.unit || "NOS",
+                  size: formData.get('size')?.toString() || product?.size || "",
                   quantity: Number(formData.get('quantity')) || product?.quantity || 0,
                   price: Number(formData.get('price')) || product?.price || 0,
                   discount: Number(formData.get('discount')) || product?.discount || product?.discountPercent || 0,
@@ -2295,6 +2503,11 @@ const ViewBill = () => {
                       name="uom"
                       label="UOM"
                       defaultValue={product?.uom || product?.unit || "NOS"}
+                    />
+                    <Input
+                      name="size"
+                      label="Size"
+                      defaultValue={product?.size || ""}
                     />
                     <Input
                       name="quantity"
@@ -2479,7 +2692,7 @@ const ViewBill = () => {
                   }}
                 >
                   <TableHeader>
-                    <TableColumn>ITEM</TableColumn>
+                    <TableColumn>PRODUCT CODE</TableColumn>
                     <TableColumn className="text-center">SIZE</TableColumn>
                     <TableColumn className="text-center">QUANTITY</TableColumn>
                     <TableColumn className="text-right">ACTUAL PRICE</TableColumn>
@@ -2488,8 +2701,8 @@ const ViewBill = () => {
                     <TableColumn className="text-right">TOTAL</TableColumn>
                   </TableHeader>
                   <TableBody>
-                    {billData?.products && billData.products.length > 0 ? (
-                      billData.products.map((product: any, index: number) => {
+                    {invoiceProducts.length > 0 ? (
+                      invoiceProducts.map((product: any, index: number) => {
                         const line = resolveProductLinePricing(product);
                         return (
                         <TableRow key={product.id || index}>
@@ -2498,7 +2711,7 @@ const ViewBill = () => {
                               {product.photo && (
                                 <Image
                                   src={`${product.photo}`}
-                                  alt={product.productName || product.name || `Product ${index + 1}`}
+                                  alt={formatBillProductCode(product, index, productCodeCatalog)}
                                   width={20}
                                   height={10}
                                   className="rounded object-contain"
@@ -2506,13 +2719,8 @@ const ViewBill = () => {
                               )}
                               <div>
                                 <p className="font-medium">
-                                  {product.productName || product.name || `Product ${index + 1}`}
+                                  {formatBillProductCode(product, index, productCodeCatalog)}
                                 </p>
-                                {product.productId && (
-                                  <p className="text-xs text-default-500">
-                                    SKU: {product.productId}
-                                  </p>
-                                )}
                                 {product.weight && (
                                   <p className="text-xs text-default-500">
                                     Weight: {product.weight}
@@ -2522,13 +2730,16 @@ const ViewBill = () => {
                             </div>
                           </TableCell>
                           <TableCell className="text-center">
-                            {product.size ? (
+                            {(() => {
+                              const sizeLabel = formatBillProductSize(product);
+                              return sizeLabel ? (
                               <span className="px-2 py-1 bg-default-100 rounded text-xs font-medium">
-                                {product.size.toUpperCase()}
+                                {sizeLabel.toUpperCase()}
                               </span>
-                            ) : (
+                              ) : (
                               <span className="text-default-400 text-xs">-</span>
-                            )}
+                              );
+                            })()}
                           </TableCell>
                           <TableCell className="text-center">
                             {line.quantity}
@@ -2566,17 +2777,13 @@ const ViewBill = () => {
                     <div className="flex justify-between text-default-600">
                       <span>Total Actual Price:</span>
                       <span className="font-medium">
-                        {formatCurrency(
-                          sumProductLinePricing(billData.products || []).totalActualPrice
-                        )}
+                        {formatCurrency(invoiceLineTotals.totalActualPrice)}
                       </span>
                     </div>
                     <div className="flex justify-between text-default-600">
                       <span>Total Discount Price:</span>
                       <span className="font-medium">
-                        {formatCurrency(
-                          sumProductLinePricing(billData.products || []).totalDiscountPrice
-                        )}
+                        {formatCurrency(invoiceLineTotals.totalDiscountPrice)}
                       </span>
                     </div>
                     <div className="flex justify-between text-default-600">
@@ -2585,7 +2792,8 @@ const ViewBill = () => {
                         {formatCurrency(billData.subtotal || 0)}
                       </span>
                     </div>
-                    {(billData.discount || 0) > 0 && (
+                    {(billData.discount || 0) > 0.01 &&
+                      invoiceLineTotals.totalDiscountPrice < 0.01 && (
                       <div className="flex justify-between text-default-600">
                         <span>Discount:</span>
                         <span className="font-medium text-danger">
@@ -2608,6 +2816,34 @@ const ViewBill = () => {
                         {formatCurrency(billData.total || 0)}
                       </span>
                     </div>
+                    {(billData.paymentMethod ||
+                      Number(billData.cashAmount) > 0 ||
+                      Number(billData.onlineAmount) > 0) && (
+                      <>
+                        <div className="flex justify-between text-default-600 pt-2">
+                          <span>Payment:</span>
+                          <span className="font-medium">
+                            {billData.paymentMethod || "Cash"}
+                          </span>
+                        </div>
+                        {Number(billData.cashAmount) > 0 && (
+                          <div className="flex justify-between text-default-600">
+                            <span>Cash amount:</span>
+                            <span className="font-medium">
+                              {formatCurrency(billData.cashAmount)}
+                            </span>
+                          </div>
+                        )}
+                        {Number(billData.onlineAmount) > 0 && (
+                          <div className="flex justify-between text-default-600">
+                            <span>Online amount:</span>
+                            <span className="font-medium">
+                              {formatCurrency(billData.onlineAmount)}
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2637,117 +2873,15 @@ const ViewBill = () => {
         </div>
       </div>
 
-      {/* Print Styles — thermal label 100mm × 150mm, single page */}
+      {/* Screen-only invoice styles; printing uses a dedicated window */}
       <style>{`
         .invoice-template .product-table th,
         .invoice-template .product-table td {
-          font-size: 14px !important;
+          font-size: 11px !important;
         }
-
-        @media print {
-          @page {
-            size: 100mm 150mm;
-            margin: 0;
-          }
-
-          html, body {
-            background: #ffffff !important;
-            background-color: #ffffff !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            width: 100mm !important;
-            height: 150mm !important;
-            overflow: hidden !important;
-            -webkit-print-color-adjust: exact;
-            print-color-adjust: exact;
-          }
-
-          body * {
-            visibility: hidden;
-          }
-
-          .print-only,
-          .print-only * {
-            visibility: visible;
-          }
-
-          .print-only {
-            position: absolute;
-            left: 0;
-            top: 0;
-            width: 100mm !important;
-            height: 150mm !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            overflow: hidden !important;
-            background: #ffffff !important;
-          }
-
-          /* Scale formal GST template (designed at 210mm) to fit label */
-          .print-only .invoice-template {
-            width: 210mm !important;
-            transform: scale(0.476);
-            transform-origin: top left;
-          }
-
-          .print-only .invoice-box {
-            width: 210mm !important;
-            margin: 0 !important;
-            padding: 4px !important;
-            box-sizing: border-box !important;
-          }
-
-          .print-only .address-table td {
-            height: auto !important;
-            min-height: 0 !important;
-            font-size: 7px !important;
-            padding: 2px !important;
-          }
-
-          /* Template is scaled 0.476 for 100mm labels, so 30px prints as ~14px */
-          .print-only .product-table,
-          .print-only .product-table th,
-          .print-only .product-table td {
-            font-size: 13px !important;
-            line-height: 1.25 !important;
-            padding: 4px 5px !important;
-          }
-
-          .print-only [class*="Card"],
-          .print-only [class*="card"],
-          .print-only [class*="Paper"],
-          .print-only [class*="card-body"],
-          .print-only [class*="border"],
-          .print-only div {
-            border: none !important;
-            border-width: 0 !important;
-            box-shadow: none !important;
-            outline: none !important;
-            background: transparent !important;
-          }
-
-          .invoice-container,
-          .invoice-box,
-          .invoice-box table,
-          .invoice-box td,
-          .invoice-box th,
-          .invoice-box div[style*="border"],
-          .invoice-box .address-table td,
-          .invoice-box .product-table th,
-          .invoice-box .product-table td,
-          .invoice-box .footer-flex,
-          .invoice-box .nested-table td,
-          .invoice-box .terms-box {
-            border: 1px solid #000000 !important;
-            visibility: visible !important;
-            opacity: 1 !important;
-          }
-
-          .tax-invoice-bar,
-          .product-table th,
-          .nested-table tr:first-child td {
-            background: #ffffff !important;
-          }
+        .invoice-template .invoice-box {
+          height: auto !important;
+          min-height: 0 !important;
         }
       `}</style>
     </div>

@@ -423,11 +423,41 @@ export const _nav = [
     ]
     : []),
   {
-    menuType: "single",
+    menuType: "multiple",
     name: "Billing",
     key: "Billing",
-    link: "/Billing/List",
+    link: "/Billing/Overview",
     icons: <IconHome />,
+    menuItems: [
+      {
+        menuType: "single",
+        name: "Overview",
+        key: "BillingOverview",
+        link: "/Billing/Overview",
+        icons: <IconHome />,
+      },
+      {
+        menuType: "single",
+        name: "List",
+        key: "BillingList",
+        link: "/Billing/List",
+        icons: <IconHome />,
+      },
+      {
+        menuType: "single",
+        name: "Add",
+        key: "BillingAdd",
+        link: "/Billing/Add",
+        icons: <IconHome />,
+      },
+      {
+        menuType: "single",
+        name: "Expense sheet",
+        key: "BillingExpenses",
+        link: "/Billing/Expenses",
+        icons: <IconHome />,
+      },
+    ],
   },
   {
     menuType: "single",
