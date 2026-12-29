@@ -56,12 +56,12 @@ const ContactUs = () => {
             </h2>
             <p className="text-lg">
               <a
-                href="https://nicknameportal.shop"
+                href="https://docshub.in"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-blue-500 hover:underline"
               >
-                https://nicknameportal.shop
+                https://docshub.in
               </a>
             </p>
           </div>

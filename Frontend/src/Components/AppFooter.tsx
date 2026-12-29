@@ -6,12 +6,12 @@ const AppFooter = () => {
     <footer className="bg-default-400 flex flex-col md:flex-row px-5 py-3 rounded-t-small text-[0.55rem] justify-between items-center">
       <div className="text-center md:text-left mb-2 md:mb-0">
         <a
-          href="https://nicknameportal.shop/"
+          href="https://docshub.in/"
           target="_blank"
           rel="noopener noreferrer"
           className="hover:underline"
         >
-          nicknameportal
+          docshub.in
         </a>
         <span className="ms-1">&copy; 2024 Nickname.</span>
       </div>

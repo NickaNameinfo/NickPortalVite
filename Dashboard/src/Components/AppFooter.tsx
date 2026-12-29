@@ -6,11 +6,11 @@ const AppFooter = () => {
     <footer>
       <div>
         <a
-          href="https://nicknameportal.shop"
+          href="https://docshub.in"
           target="_blank"
           rel="noopener noreferrer"
         >
-          NicknamePortal
+          docshub.in
         </a>
         <span className="ms-1">&copy; {new Date().getFullYear()} Nickname Infotech.</span>
       </div>

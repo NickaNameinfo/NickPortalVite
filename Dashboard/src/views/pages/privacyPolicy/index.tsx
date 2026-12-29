@@ -18,12 +18,12 @@ const PrivacyPolicy = () => {
         NicknamePortal is operated by Nickname Infotech. Our registered address
         is 38, CL Rd, Periyapet, Vaniyambadi, Tamil Nadu 635751. Website:{" "}
         <a
-          href="https://nicknameportal.shop"
+          href="https://docshub.in"
           target="_blank"
           rel="noopener noreferrer"
           className="text-blue-500 hover:underline"
         >
-          https://nicknameportal.shop
+          https://docshub.in
         </a>
       </p>
 
